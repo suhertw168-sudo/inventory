@@ -7,6 +7,9 @@
 <!-- 加到主畫面：有了 manifest 跟圖示，同仁把網址加到手機主畫面後，會像一般 App 一樣全螢幕開啟，
      不會有網址列。這幾個檔案要跟 index.html 放在 GitHub 的同一層。 -->
 <link rel="manifest" href="manifest.json">
+<!-- 分頁與書籤列的圖示：直接用主畫面那顆箱子，不另外放檔案，兩邊才不會不一致。
+     後面的 ?v=3 是為了甩開瀏覽器記住的舊圖示；以後換圖把數字加一就好。 -->
+<link rel="icon" type="image/png" href="icon-180.png?v=3">
 <meta name="theme-color" content="#c1572d">
 <link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -301,6 +304,10 @@
     padding:24px 20px 20px;
     box-shadow:var(--shadow);
   }
+  .count-card-head{ display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }
+  /* 上次存檔者：自己存的用灰字（只是參考），別人存的用橘字（提醒這格剛被別人碰過） */
+  .last-saved{ font-size:12px; color:var(--muted); text-align:right; line-height:1.4; flex-shrink:0; }
+  .last-saved.other{ color:var(--accent-deep); font-weight:700; }
   .ctx-label{
     font-size:13px; color:var(--muted); font-weight:600;
     display:flex; align-items:center; gap:6px;
@@ -898,6 +905,7 @@ var state = {
   curStyleIdx: 0,
   curColorIdx: 0,
   curSizeIdx: 0,
+  slotBaseline: null,   // 進到目前這格時的基準值 {key, shelf, stock, lastBy, lastAt}，用來判斷「這次動了哪一欄」
   exprShelf: "",        // 目前格位「架上」的算式字串（標籤編輯器的資料來源）
   exprStock: "",        // 目前格位「庫存」的算式字串
   pendingSaveKeys: {},  // key -> true，還在背景存檔中（包含自動重試階段）
@@ -979,6 +987,26 @@ async function loadAllCounts(structure){
 var SAVE_RETRY_DELAYS_MS = [1500, 4000, 9000]; // 存檔失敗時的自動重試間隔（毫秒），共重試 3 次
 
 // 空白就維持空字串（代表沒填），有填才換算成數字（這樣才能區分「沒填」跟「填 0」）
+// 卡片右上角的「上次：小美 13:05」。
+// 用的是「進到這格時」的最後存檔者，不是當下的 state.counts——不然自己一輸入就變成自己的名字，
+// 等於什麼也沒告訴你。看到別人的名字就代表這格剛被別人碰過，可以先問一聲再動。
+function formatLastSavedTime(raw){
+  if(!raw) return "";
+  var d = new Date(raw);
+  if(isNaN(d.getTime())) return "";
+  var hhmm = ("0"+d.getHours()).slice(-2) + ":" + ("0"+d.getMinutes()).slice(-2);
+  var now = new Date();
+  var sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay ? hhmm : ((d.getMonth()+1) + "/" + d.getDate() + " " + hhmm);
+}
+function lastSavedHtml(){
+  var b = state.slotBaseline;
+  if(!b || !b.lastBy) return "";
+  var t = formatLastSavedTime(b.lastAt);
+  var isMe = (String(b.lastBy) === String(getRecountUserName()));
+  return '<div class="last-saved'+(isMe ? '' : ' other')+'">上次：'+escapeHtml(b.lastBy)+(t ? ' '+escapeHtml(t) : '')+'</div>';
+}
+
 function buildCountVal(shelfRaw, stockRaw, countedBy){
   var shelfEmpty = (shelfRaw === "" || shelfRaw === null || shelfRaw === undefined);
   var stockEmpty = (stockRaw === "" || stockRaw === null || stockRaw === undefined);
@@ -993,21 +1021,32 @@ function buildCountVal(shelfRaw, stockRaw, countedBy){
 }
 
 // 樂觀更新：立刻把新數字寫進畫面，背景送出存檔。呼叫端不用 await，畫面不會被網路卡住。
-function saveCountOptimistic(style, color, size, shelfRaw, stockRaw){
+// changed："shelf" = 這次只動了架上、"stock" = 只動了庫存、"both"(或不傳) = 整格寫入。
+// 只動一欄時後端不會去碰另一欄，所以兩個人同時在同一格也不會互相蓋掉（見後端 v40 的說明）。
+function saveCountOptimistic(style, color, size, shelfRaw, stockRaw, changed){
   var key = keyFor(style, color, size);
   var prevSnapshot = state.counts.hasOwnProperty(key) ? state.counts[key] : null;
   var editor = getRecountUserName();
+  var prevBy = prevSnapshot ? prevSnapshot.countedBy : "";
+  var prevAt = prevSnapshot ? prevSnapshot.countedAt : "";
   state.counts[key] = buildCountVal(shelfRaw, stockRaw, editor); // 立刻反映在畫面上
+  // 存檔是樂觀更新，後端回來前先沿用上一筆的時間，免得「上次：」那行閃一下空白
+  state.counts[key].countedAt = prevAt || "";
   clearFailedSave(key); // 這格若之前標記過失敗，現在重新嘗試，先清掉舊的失敗提示
   state.pendingSaveKeys[key] = true;
-  attemptSaveCount({style:style, color:color, size:size, shelfRaw:shelfRaw, stockRaw:stockRaw, prevSnapshot:prevSnapshot, editor:editor}, 0);
+  // 存過之後基準值就是這次送出的內容，下次離開這格才不會把同樣的東西再送一遍
+  if(state.slotBaseline && state.slotBaseline.key === key){
+    state.slotBaseline.shelf = shelfRaw;
+    state.slotBaseline.stock = stockRaw;
+  }
+  attemptSaveCount({style:style, color:color, size:size, shelfRaw:shelfRaw, stockRaw:stockRaw, prevSnapshot:prevSnapshot, editor:editor, changed:changed || "both"}, 0);
 }
 
 async function attemptSaveCount(payload, attemptIdx){
   var key = keyFor(payload.style, payload.color, payload.size);
   var val = buildCountVal(payload.shelfRaw, payload.stockRaw, payload.editor);
   try{
-    await apiPost({ action:"saveCount", style:payload.style, color:payload.color, size:payload.size, shelf:val.shelf, stock:val.stock, editor:payload.editor });
+    await apiPost({ action:"saveCount", style:payload.style, color:payload.color, size:payload.size, shelf:val.shelf, stock:val.stock, editor:payload.editor, changed:payload.changed || "both" });
     delete state.pendingSaveKeys[key];
   }catch(e){
     console.error("save count failed (attempt "+(attemptIdx+1)+")", e);
@@ -1042,7 +1081,7 @@ function clearFailedSave(key){
 function retryFailedSave(key){
   var payload = state.failedSaveKeys[key];
   if(!payload) return;
-  saveCountOptimistic(payload.style, payload.color, payload.size, payload.shelfRaw, payload.stockRaw);
+  saveCountOptimistic(payload.style, payload.color, payload.size, payload.shelfRaw, payload.stockRaw, payload.changed);
 }
 
 function dismissFailedSave(key){
@@ -3870,6 +3909,15 @@ function renderCounting(){
   // 把目前格位的算式同步到 state，標籤編輯器以 state 為準
   state.exprShelf = shelfVal;
   state.exprStock = stockVal;
+  // 換到別格才重設基準值。同一格內重畫(例如存檔後)不能重設，否則就分不出這次動過哪一欄了。
+  var slotKey = keyFor(st.style, col.name, size);
+  if(!state.slotBaseline || state.slotBaseline.key !== slotKey){
+    state.slotBaseline = {
+      key: slotKey, shelf: shelfVal, stock: stockVal,
+      lastBy: (existing.countedBy || ""),   // 進來時這格最後是誰存的——顯示用，不隨自己的輸入改變
+      lastAt: (existing.countedAt || "")
+    };
+  }
   var total = (existing.total !== undefined ? existing.total : (parseExpr(shelfVal) + parseExpr(stockVal)));
 
   var isFirst = state.curStyleIdx === 0 && state.curColorIdx === 0 && state.curSizeIdx === 0;
@@ -3897,7 +3945,10 @@ function renderCounting(){
     '</div>'+
     '<div class="chip-strip">'+colorChips+'</div>'+
     '<div class="count-card">'+
-      '<div class="ctx-label">款式 / 顏色</div>'+
+      '<div class="count-card-head">'+
+        '<div class="ctx-label">款式 / 顏色</div>'+
+        lastSavedHtml()+
+      '</div>'+
       '<div class="style-name">'+escapeHtml(st.style)+' · '+escapeHtml(col.name)+'</div>'+
       '<div class="size-name">'+escapeHtml(size)+'</div>'+
       '<div class="input-grid">'+
@@ -6930,7 +6981,16 @@ function persistCurrentInputs(){
   // 兩格都空、而且之前也沒存過東西 → 略過（避免送出毫無意義的空白記錄）
   // 但若之前有存過東西、現在被清空 → 必須送出，把後端的舊值蓋掉
   if(shelfRaw === "" && stockRaw === "" && !existing) return true;
-  saveCountOptimistic(st.style, col.name, size, shelfRaw, stockRaw);
+
+  // 跟「進到這格時的基準值」比，判斷這次到底動了哪一欄。
+  // 沒有基準值(理論上不會發生)就保守一點，整格寫入，行為跟以前一樣。
+  var base = (state.slotBaseline && state.slotBaseline.key === key) ? state.slotBaseline : null;
+  var shelfChanged = !base || shelfRaw !== base.shelf;
+  var stockChanged = !base || stockRaw !== base.stock;
+  // 兩欄都沒動就不要送：以前只是路過一格也會整格重寫一次，等於拿自己螢幕上的舊值去蓋別人剛存的
+  if(!shelfChanged && !stockChanged) return true;
+  var changed = (shelfChanged && stockChanged) ? "both" : (shelfChanged ? "shelf" : "stock");
+  saveCountOptimistic(st.style, col.name, size, shelfRaw, stockRaw, changed);
   return true;
 }
 
