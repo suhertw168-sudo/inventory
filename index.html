@@ -147,6 +147,56 @@
   .sg-body{ display:none; flex-direction:column; gap:12px; padding-left:10px; border-left:3px solid #e4dccb; }
   .sg.open > .sg-body{ display:flex; }
   .sg.sg-danger > .sg-head{ background:#fdf3ef; border-color:#e3a89a; color:var(--accent-deep); }
+
+  /* ---------- 管理用設定：拖曳調整顏色順序 ----------
+     只在「有滑鼠而且畫面夠寬」的裝置顯示（hover:hover 排除觸控、min-width 排除小視窗）。
+     手機改顯示一行說明，因為手機拖曳很容易誤觸，而排序本來就是管理端操作。
+     方框上刻意「只有拖曳」，沒有刪除鈕——隱藏／刪除維持下面原本的列表，兩區分開，
+     才不會拖到一半手滑把整個顏色刪掉。 */
+  .co-wrap{ margin:4px 0 14px; }
+  .co-grid{ display:none; }
+  .co-phone{
+    display:block; background:var(--paper); border:1px dashed var(--line); border-radius:10px;
+    padding:12px 14px; font-size:13px; color:var(--muted); line-height:1.7;
+  }
+  @media (min-width:700px) and (hover:hover){
+    .co-grid{
+      display:flex; flex-wrap:wrap; gap:8px;
+      padding:12px; background:var(--paper);
+      border:1px dashed var(--line); border-radius:12px;
+    }
+    .co-phone{ display:none; }
+  }
+  .co-chip{
+    display:flex; align-items:center; gap:7px;
+    background:var(--card); border:1px solid var(--line); border-radius:10px;
+    padding:9px 11px 9px 9px; font-size:14px; font-weight:700;
+    cursor:grab; user-select:none;
+    transition: box-shadow .12s, border-color .12s;
+  }
+  .co-chip:hover{ border-color:#bda98c; box-shadow:0 2px 8px rgba(27,31,35,.08); }
+  .co-chip:active{ cursor:grabbing; }
+  .co-chip .co-grip{ color:#bbb3a6; font-size:13px; letter-spacing:-1px; line-height:1; }
+  .co-chip .co-num{
+    font-size:11px; color:var(--muted); font-weight:700;
+    background:var(--paper); border-radius:5px; padding:2px 5px; min-width:20px; text-align:center;
+  }
+  .co-chip.co-hidden{ background:#faf7f1; color:var(--muted); border-style:dashed; }
+  .co-chip.co-hidden .co-tag{
+    background:#fdf3ef; color:#c45a1e; font-size:10px; padding:2px 6px; border-radius:5px; font-weight:700;
+  }
+  .co-chip.co-dragging{ opacity:.35; }
+  .co-chip .co-top{
+    border:none; background:transparent; color:var(--muted); cursor:pointer;
+    font-size:14px; padding:0 2px; line-height:1; opacity:0; font-family:inherit;
+  }
+  .co-chip:hover .co-top{ opacity:1; }
+  .co-chip .co-top:hover{ color:var(--accent); }
+  .co-line{
+    width:3px; align-self:stretch; background:var(--accent); border-radius:2px; margin:0 -5px;
+  }
+  .co-busy{ opacity:.5; pointer-events:none; }
+
   .panel .sp-head{
     display:flex; align-items:center; justify-content:space-between; gap:10px;
     cursor:pointer; margin:0; font-size:17px;
@@ -1734,6 +1784,71 @@ document.addEventListener('click', function(ev){
   if(!wasPinned) tr.classList.add('row-pinned');
 }, true);
 
+// ---------- 管理用設定：拖曳調整顏色順序 ----------
+// 掛在 document 上（不是掛在方框上），這樣每次 render() 重畫方框，事件都還在。
+// 橘色直線是「放開後會插在這裡」的提示，跟著滑鼠在方框之間移動。
+function coClearLine(){
+  var l = document.querySelector('.co-line');
+  if(l) l.remove();
+}
+document.addEventListener('dragstart', function(ev){
+  var chip = ev.target && ev.target.closest ? ev.target.closest('.co-chip') : null;
+  if(!chip) return;
+  if(coBusy){ ev.preventDefault(); return; }
+  coDragFrom = Number(chip.getAttribute('data-idx'));
+  chip.classList.add('co-dragging');
+  if(ev.dataTransfer){
+    ev.dataTransfer.effectAllowed = 'move';
+    // Firefox 要有 setData 才會真的開始拖
+    try{ ev.dataTransfer.setData('text/plain', String(coDragFrom)); }catch(e){}
+  }
+});
+document.addEventListener('dragend', function(){
+  coDragFrom = -1;
+  coClearLine();
+  Array.prototype.forEach.call(document.querySelectorAll('.co-chip.co-dragging'), function(c){
+    c.classList.remove('co-dragging');
+  });
+});
+document.addEventListener('dragover', function(ev){
+  if(coDragFrom < 0) return;
+  var grid = document.getElementById('co-grid');
+  if(!grid || !grid.contains(ev.target)) return;
+  ev.preventDefault();
+  var chip = ev.target.closest ? ev.target.closest('.co-chip') : null;
+  coClearLine();
+  var line = document.createElement('div');
+  line.className = 'co-line';
+  if(chip){
+    // 滑鼠在方框的左半邊就插在它前面，右半邊就插在它後面
+    var r = chip.getBoundingClientRect();
+    var after = (ev.clientX - r.left) > r.width / 2;
+    grid.insertBefore(line, after ? chip.nextSibling : chip);
+  } else {
+    grid.appendChild(line);
+  }
+});
+document.addEventListener('drop', function(ev){
+  if(coDragFrom < 0) return;
+  var grid = document.getElementById('co-grid');
+  if(!grid || !grid.contains(ev.target)) return;
+  ev.preventDefault();
+  var line = grid.querySelector('.co-line');
+  var to = 0;
+  if(line){
+    to = Array.prototype.indexOf.call(grid.children, line);
+    // 直線前面如果有被拖走的那一格自己，要把它扣掉
+    if(coDragFrom < to) to -= 1;
+  }
+  coClearLine();
+  var last = grid.querySelectorAll('.co-chip').length - 1;
+  if(to < 0) to = 0;
+  if(to > last) to = last;
+  var from = coDragFrom;
+  coDragFrom = -1;
+  moveColorOrder(grid.getAttribute('data-style'), from, to);
+});
+
 // ---------- 新複盤任務警示 ----------
 // 被指派的人多半正在盤點，而盤點畫面刻意不隨背景同步重畫，所以這個警示跟其他彈窗一樣放在 #app 之外，
 // 由同步流程直接開關 DOM，不經過 render()，才不會打斷他正在填的那一格。
@@ -2527,6 +2642,28 @@ async function editStyleContent(style, mutate){
   }
   return ok;
 }
+// 管理用設定：把某款式的第 from 個顏色搬到第 to 個位置（含已隱藏的顏色一起算）。
+// 走跟新增／刪除顏色同一條路（editStyleContent），所以存檔失敗會整個還原，不會留下半套順序。
+// 只動顏色的排列，不動任何盤點數字——數字是用「款式|顏色|尺寸」當 key 存的，跟順序無關。
+var coBusy = false;       // 存檔中，擋掉連續拖曳造成的重複送出
+var coDragFrom = -1;      // 正在拖的是第幾個方框
+async function moveColorOrder(style, from, to){
+  if(from === to || from < 0 || to < 0) return;
+  if(coBusy) return;
+  coBusy = true;
+  var grid = document.getElementById('co-grid');
+  if(grid) grid.classList.add('co-busy');
+  var ok = await editStyleContent(style, function(colors){
+    if(from >= colors.length || to >= colors.length) return false;
+    colors.splice(to, 0, colors.splice(from, 1)[0]);
+  });
+  coBusy = false;
+  if(!ok) showToast("儲存失敗，順序沒有變更，請檢查網路後再試");
+  var keepY = window.scrollY;
+  render();
+  window.scrollTo(0, keepY);
+}
+
 // 把「一行一個」或用逗號／頓號分隔的文字拆成不重複的清單
 function parseNameList(raw){
   var out = [];
@@ -3111,8 +3248,9 @@ function organizeSetupPanels(app){
   var main = app.querySelector("main");
   if(!main) return;
   if(!state.setupOpen){
-    // 預設：只展開最常用的「款式管理」，裡面先打開「編輯款式內容」
-    state.setupOpen = { "g-style": true, "p-編輯款式內容": true };
+    // 預設：四個群組全部收合，進來先看到一個乾淨的目錄，要改哪一區自己點開。
+    // （以前預設展開「款式管理」，但一進來就是一整頁款式設定，反而不好找其他區。）
+    state.setupOpen = {};
   }
   var panels = Array.prototype.slice.call(main.children).filter(function(n){ return n.classList && n.classList.contains("panel"); });
   var byName = {};
@@ -3640,6 +3778,25 @@ function renderSetup(){
       '<button class="icon-btn" data-action="delete-color" data-style="'+escapeHtml(hideStyle.style)+'" data-color="'+escapeHtml(c.name)+'" style="color:var(--accent-deep); margin-left:6px;">刪除</button>'+
     '</div>'+sizeChips;
   }).join("");
+  // 拖曳排序用的小方框。用「含已隱藏」的完整顏色清單，隱藏色也一起排，
+  // 否則之後取消隱藏時，那個顏色的位置會跑到奇怪的地方。
+  var colorOrderHtml = !hideStyle ? '' :
+    '<div class="co-wrap">'+
+      '<div class="co-grid" id="co-grid" data-style="'+escapeHtml(hideStyle.style)+'">'+
+        fullColorsOfStyle(hideStyle).map(function(c, i){
+          var ch = isColorHidden(hideStyle.style, c.name);
+          return '<div class="co-chip'+(ch ? ' co-hidden' : '')+'" draggable="true" data-idx="'+i+'">'+
+            '<span class="co-grip">⣿</span>'+
+            '<span class="co-num">'+(i+1)+'</span>'+
+            '<span>'+escapeHtml(c.name)+'</span>'+
+            (ch ? '<span class="co-tag">已隱藏</span>' : '')+
+            '<button class="co-top" data-action="color-to-top" data-idx="'+i+'" title="移到最前面">⤒</button>'+
+          '</div>';
+        }).join('')+
+      '</div>'+
+      '<div class="co-phone">手機上不提供調整顏色順序（拖曳容易誤觸）。要調整請用電腦開這一頁。</div>'+
+    '</div>';
+
   // 「新增顏色／新增尺寸／刪除尺寸」表單用的選單
   var editFullColors = hideStyle ? fullColorsOfStyle(hideStyle) : [];
   var editAllSizes = hideStyle ? allSizesOfStyle(hideStyle) : [];
@@ -3821,6 +3978,10 @@ function renderSetup(){
         '<label>選擇款式</label>'+
         '<select id="hide-color-style">'+hideStyleOptions+'</select>'+
       '</div>'+
+      (hideStyle ? subHead('調整「'+escapeHtml(hideStyle.style)+'」的顏色順序')+
+        '<p class="sub">這個順序就是盤點時顏色出現的先後，建議照貨架上的實際擺放排。用滑鼠把方框拖到要的位置，放開就會存；滑過方框右邊按 ⤒ 可以直接移到最前面。已隱藏的顏色也一起排。</p>' : '')+
+      colorOrderHtml+
+      (hideStyle ? subHead('隱藏／刪除「'+escapeHtml(hideStyle.style)+'」的顏色') : '')+
       hideColorRows+
       editForms+
     '</div>'+
@@ -5804,7 +5965,7 @@ function bindEvents(){
           return;
         }
         state.view = "setup";
-        state.setupOpen = null; // 每次進來都回到預設：只展開「款式管理」
+        state.setupOpen = null; // 每次進來都回到預設：四個群組全部收合
         state.pushDevices = null;
         render();
         loadPushDevices(); // 背景載入推播裝置狀態，不擋畫面
@@ -6457,6 +6618,13 @@ function bindEvents(){
         await deleteBrandOwnerRemote(delBoBrand, Number(delBoSlot));
         showToast("已移除「"+delBoBrand+"」"+delBoSlotLabel+"負責人設定");
         render();
+      }
+
+      else if(action === 'color-to-top'){
+        // 顏色很多的款式用拖的要拖很遠，這顆直接把它搬到第一位
+        var ctGrid = document.getElementById('co-grid');
+        if(!ctGrid) return;
+        await moveColorOrder(ctGrid.getAttribute('data-style'), Number(el.getAttribute('data-idx')), 0);
       }
 
       else if(action === 'move-brand-up' || action === 'move-brand-down'){
