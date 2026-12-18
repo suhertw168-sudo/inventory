@@ -304,6 +304,14 @@
     padding:24px 20px 20px;
     box-shadow:var(--shadow);
   }
+  /* 認領鎖定：用藍色系，跟「已認領」的標記同色，刻意不跟綠色(已確認複盤)、青色(已核對)混用 */
+  .lock-banner{ background:#eef2f9; border:1px solid #c6d2e6; border-left:4px solid #2f5597; border-radius:10px; padding:10px 14px; margin-bottom:10px; }
+  .lock-banner-title{ font-size:14px; font-weight:800; color:#2f5597; }
+  .lock-banner-sub{ font-size:12px; color:#5a6b86; margin-top:3px; line-height:1.5; }
+  .num-box.locked{ background:#f4f5f7; border-color:#dcdfe5; }
+  .num-box.locked label{ color:#9aa1ad; }
+  .locked-val{ font-size:28px; font-weight:800; color:#6b7280; padding:6px 2px 2px; }
+  .lock-tag{ display:inline-block; background:#eef2f9; color:#2f5597; border:1px solid #c6d2e6; font-size:11px; font-weight:700; padding:1px 6px; border-radius:6px; margin-left:6px; }
   .count-card-head{ display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }
   /* 上次存檔者：自己存的用灰字（只是參考），別人存的用橘字（提醒這格剛被別人碰過） */
   .last-saved{ font-size:12px; color:var(--muted); text-align:right; line-height:1.4; flex-shrink:0; }
@@ -905,6 +913,7 @@ var state = {
   curStyleIdx: 0,
   curColorIdx: 0,
   curSizeIdx: 0,
+  lastBackendSig: null, // 上一次同步時「後端資料」的指紋。用來判斷後端有沒有真的變，見 syncFromBackend
   slotBaseline: null,   // 進到目前這格時的基準值 {key, shelf, stock, lastBy, lastAt}，用來判斷「這次動了哪一欄」
   exprShelf: "",        // 目前格位「架上」的算式字串（標籤編輯器的資料來源）
   exprStock: "",        // 目前格位「庫存」的算式字串
@@ -1007,6 +1016,25 @@ function lastSavedHtml(){
   return '<div class="last-saved'+(isMe ? '' : ' other')+'">上次：'+escapeHtml(b.lastBy)+(t ? ' '+escapeHtml(t) : '')+'</div>';
 }
 
+// ---------- 認領鎖定（v43）----------
+// 型號被 Key in 人員認領之後就不給改初盤數字，避免匯出 ERP 之後前台又被動到。
+// 這裡只是「看得到的那一半」：真正擋下來的是後端，因為認領的當下別人手機可能還是舊畫面。
+function isStyleLocked(style){ return !!state.claims[style]; }
+function lockedBannerHtml(style){
+  if(!isStyleLocked(style)) return "";
+  return '<div class="lock-banner">'+
+    '<div class="lock-banner-title">🔒 此型號已認領，資料已鎖定</div>'+
+    '<div class="lock-banner-sub">已交給 Key in 人員登錄 ERP，初盤數字不能再修改。</div>'+
+  '</div>';
+}
+// 鎖定時把輸入框換成唯讀的數字：數字仍然看得到、也還能翻頁，方便 Key in 人員一格一格對 ERP
+function lockedNumBoxHtml(label, val){
+  return '<div class="num-box locked">'+
+    '<label>'+label+'</label>'+
+    '<div class="locked-val">'+escapeHtml(String(val === "" ? "—" : val))+'</div>'+
+  '</div>';
+}
+
 function buildCountVal(shelfRaw, stockRaw, countedBy){
   var shelfEmpty = (shelfRaw === "" || shelfRaw === null || shelfRaw === undefined);
   var stockEmpty = (stockRaw === "" || stockRaw === null || stockRaw === undefined);
@@ -1050,6 +1078,13 @@ async function attemptSaveCount(payload, attemptIdx){
     delete state.pendingSaveKeys[key];
   }catch(e){
     console.error("save count failed (attempt "+(attemptIdx+1)+")", e);
+    // 被認領鎖定擋下來：重試幾次也不會成功，直接告訴使用者，不要讓他等十幾秒
+    if(String(e && e.message).indexOf("LOCKED:") !== -1){
+      delete state.pendingSaveKeys[key];
+      payload.lockedError = true;
+      handleSaveFailure(payload, e);
+      return;
+    }
     if(attemptIdx < SAVE_RETRY_DELAYS_MS.length){
       setTimeout(function(){ attemptSaveCount(payload, attemptIdx+1); }, SAVE_RETRY_DELAYS_MS[attemptIdx]);
     } else {
@@ -1081,6 +1116,7 @@ function clearFailedSave(key){
 function retryFailedSave(key){
   var payload = state.failedSaveKeys[key];
   if(!payload) return;
+  if(payload.lockedError) return;   // 被鎖定的重試也沒用
   saveCountOptimistic(payload.style, payload.color, payload.size, payload.shelfRaw, payload.stockRaw, payload.changed);
 }
 
@@ -1112,6 +1148,20 @@ function renderSaveErrorPanel(){
   var html = "";
   Object.keys(state.failedSaveKeys).forEach(function(key){
     var p = state.failedSaveKeys[key];
+    if(p.lockedError){
+      // 鎖定不是網路問題，重試一百次也一樣，所以不給「重試」鈕；
+      // 但一定要把他打了什麼寫出來，不然數字就這樣消失了，當事人完全不知道。
+      html += '<div class="save-error-card">'+
+        '<div class="sec-title">🔒 已鎖定，沒有存入：'+escapeHtml(p.style)+' · '+escapeHtml(p.color)+' · '+escapeHtml(p.size)+'</div>'+
+        '<div class="sec-msg">這個型號已經被認領、交給 Key in 人員登錄 ERP，不能再改數字。'+
+          '你剛才輸入的是 <b>架上 '+escapeHtml(String(p.shelfRaw === "" ? "—" : p.shelfRaw))+
+          '　庫存 '+escapeHtml(String(p.stockRaw === "" ? "—" : p.stockRaw))+'</b>，請拍下來或記下來告訴主管。</div>'+
+        '<div class="sec-actions">'+
+          '<button class="sec-dismiss" data-action="dismiss-save-error" data-key="'+escapeHtml(key)+'">知道了</button>'+
+        '</div>'+
+      '</div>';
+      return;
+    }
     html += '<div class="save-error-card">'+
       '<div class="sec-title">⚠️ 儲存失敗：'+escapeHtml(p.style)+' · '+escapeHtml(p.color)+' · '+escapeHtml(p.size)+'</div>'+
       '<div class="sec-msg">畫面數字已還原，請確認網路後重試，或重新輸入這一格。</div>'+
@@ -1136,7 +1186,10 @@ function renderSaveErrorPanel(){
 
 // 網路恢復連線時，自動重試所有還在等待的失敗項目
 window.addEventListener('online', function(){
-  Object.keys(state.failedSaveKeys).forEach(function(key){ retryFailedSave(key); });
+  Object.keys(state.failedSaveKeys).forEach(function(key){
+    if(state.failedSaveKeys[key] && state.failedSaveKeys[key].lockedError) return; // 鎖定不是網路問題
+    retryFailedSave(key);
+  });
 });
 
 // ---------- 彙總明細的複盤備註視窗 ----------
@@ -2716,16 +2769,8 @@ async function syncFromBackend(){
     if(!all || !Array.isArray(all.structure)) return;
     if(all.brandOrder && all.brandOrder.length){ BRAND_ORDER = all.brandOrder.map(String); }
     var prevRecounts = state.recounts; // 存複盤頁就地更新用：跟同步前的舊資料比對哪些格子完成狀態有變
-    // 存首頁「有沒有變動」判斷用：主管指派新任務、或有人標記/確認複盤，都只會改到這兩份資料，
-    // 不會動到 counts/structure，舊寫法完全沒比對這兩個，導致首頁「複盤任務」徽章不會自動更新
-    // （見 manual-sync 呼叫端的說明）。資料量小，直接比 JSON 字串，不用另外寫一套深層 diff。
-    var prevRecountsJSON = JSON.stringify(state.recounts);
-    var prevAssignmentsJSON = JSON.stringify(state.assignments);
-    // 認領/核對狀態改變(有人剛認領、核對完成、或取消核對)也要能讓彙總頁的「有新資料」提示跳出來，
-    // 不然品牌層狀態(全部認領/核對中/已完成)明明變了，畫面卻靜悄悄的沒反應，理由同上面 recounts/assignments。
-    var prevClaimsJSON = JSON.stringify(state.claims);
-    var prevVerifiedJSON = JSON.stringify(state.verified);
-    var prevHiddenJSON = JSON.stringify([state.hiddenColors, state.hiddenSizes]);
+    // （v43 起「有沒有變動」改用後端資料的指紋判斷，見下方 backendSig；
+    //   不再需要在這裡先存一份同步前的本地狀態。）
     if(all.hiddenColors){ state.hiddenColors = normalizeHiddenColors(all.hiddenColors); }
     if(all.hiddenSizes){ state.hiddenSizes = normalizeHiddenSizes(all.hiddenSizes); }
     // 盤點畫面是用「第幾個款式／顏色／尺寸」記目前位置的，結構一變(有人隱藏顏色、刪款式)位置就會錯位，
@@ -2745,31 +2790,27 @@ async function syncFromBackend(){
     if(all.assignments){ state.assignments = normalizeAssignments(all.assignments); }
     if(all.brandOwners){ state.brandOwners = normalizeBrandOwners(all.brandOwners); }
 
-    // 比對：跟目前的 state 比，看資料有沒有真的變動（避免無謂的「有新資料」提示）
+    // 比對：看「後端資料」有沒有真的變動，決定要不要跳出「有新資料」提示。
+    //
+    // 舊寫法是拿後端資料去比 state.counts，但 state.counts 裡面混著本地暫存版本
+    // （正在編輯的那一格、還在背景存檔的、存檔失敗的，見下面 keysToKeepLocal），
+    // 一旦本地值跟後端值對不上，之後「每一次」同步都會判定成有變動——使用者停在同一個畫面，
+    // 提示每 30 秒跳一次，但其實什麼新東西都沒有。架上/庫存分開存檔之後更容易遇到：
+    // 你只存了架上，別人改了庫存，你本地的加總就跟後端永遠不一樣。
+    //
+    // 改成比「這次的後端資料」跟「上一次的後端資料」，完全不看本地狀態，問的才是對的問題。
     var newStructure = normalizeStructure(all.structure);
     var newCountsRaw = normalizeCounts(all.counts || {});
-    var hasChange = false;
-    if(JSON.stringify(state.recounts) !== prevRecountsJSON) hasChange = true;
-    if(JSON.stringify(state.assignments) !== prevAssignmentsJSON) hasChange = true;
-    if(JSON.stringify(state.claims) !== prevClaimsJSON) hasChange = true;
-    if(JSON.stringify(state.verified) !== prevVerifiedJSON) hasChange = true;
-    if(JSON.stringify([state.hiddenColors, state.hiddenSizes]) !== prevHiddenJSON) hasChange = true;
-    // 比 counts：先比 key 數量，再逐個比 total
-    var oldKeys = Object.keys(state.counts);
-    var newKeys = Object.keys(newCountsRaw);
-    if(oldKeys.length !== newKeys.length){
-      hasChange = true;
-    } else {
-      for(var i=0;i<newKeys.length;i++){
-        var k = newKeys[i];
-        if(!state.counts.hasOwnProperty(k)){ hasChange = true; break; }
-        if(Number(state.counts[k].total) !== Number(newCountsRaw[k].total)){ hasChange = true; break; }
-      }
-    }
-    // 比結構（款式名稱數量）
-    if(!hasChange && newStructure.length !== state.structure.length){
-      hasChange = true;
-    }
+    var backendSig = JSON.stringify([
+      all.recounts || {}, all.assignments || {}, all.claims || {}, all.verified || {},
+      all.hiddenColors || {}, all.hiddenSizes || {}, newStructure.length
+    ]) + "|" + Object.keys(newCountsRaw).sort().map(function(k){
+      var c = newCountsRaw[k];
+      return k + "=" + c.shelf + "/" + c.stock;   // 比 shelf/stock 而不是只比加總，兩欄對調也抓得到
+    }).join(";");
+    // 第一次同步沒有可比的對象，一律當作沒變動，不然一進來就先跳一個提示
+    var hasChange = (state.lastBackendSig !== null && state.lastBackendSig !== backendSig);
+    state.lastBackendSig = backendSig;
 
     // 更新結構（如果有人新增/刪除款式也會同步）
     state.hiddenStash = {}; state.hiddenSizeStash = {}; // 後端給的是完整結構，隱藏項目重新從裡面分離
@@ -3342,7 +3383,7 @@ function renderHome(){
       var pct2 = p.total ? Math.round(p.done/p.total*100) : 0;
       return '<div class="list-row" data-action="open-style" data-style-idx="'+idx+'">'+
         '<div class="left">'+escapeHtml(styleName)+
-        '<div class="meta">'+structure[idx].colors.length+' 色 · '+styleSizeMetaHtml(structure[idx])+' · 已完成 '+p.done+'/'+p.total+'（'+pct2+'%）</div>'+
+        '<div class="meta">'+structure[idx].colors.length+' 色 · '+styleSizeMetaHtml(structure[idx])+' · 已完成 '+p.done+'/'+p.total+'（'+pct2+'%）'+(isStyleLocked(structure[idx].style)?'<span class="lock-tag">🔒 已鎖定</span>':'')+'</div>'+
         '</div><div class="chev">›</div></div>';
     } else {
       var gp = groupProgress(g, state.counts);
@@ -3404,7 +3445,7 @@ function renderBrandModels(){
     var pct2 = p.total ? Math.round(p.done/p.total*100) : 0;
     return '<div class="list-row" data-action="open-style" data-style-idx="'+idx+'">'+
       '<div class="left">'+escapeHtml(styleName)+
-      '<div class="meta">'+structure[idx].colors.length+' 色 · '+styleSizeMetaHtml(structure[idx])+' · 已完成 '+p.done+'/'+p.total+'（'+pct2+'%）</div>'+
+      '<div class="meta">'+structure[idx].colors.length+' 色 · '+styleSizeMetaHtml(structure[idx])+' · 已完成 '+p.done+'/'+p.total+'（'+pct2+'%）'+(isStyleLocked(structure[idx].style)?'<span class="lock-tag">🔒 已鎖定</span>':'')+'</div>'+
       '</div><div class="chev">›</div></div>';
   }).join("");
 
@@ -3944,6 +3985,7 @@ function renderCounting(){
       '<button class="mini-btn" data-action="change-recount-username">'+(getRecountUserName() ? '改名字' : '設定名字')+'</button>'+
     '</div>'+
     '<div class="chip-strip">'+colorChips+'</div>'+
+    lockedBannerHtml(st.style)+
     '<div class="count-card">'+
       '<div class="count-card-head">'+
         '<div class="ctx-label">款式 / 顏色</div>'+
@@ -3952,14 +3994,16 @@ function renderCounting(){
       '<div class="style-name">'+escapeHtml(st.style)+' · '+escapeHtml(col.name)+'</div>'+
       '<div class="size-name">'+escapeHtml(size)+'</div>'+
       '<div class="input-grid">'+
-        '<div class="num-box" id="shelf-box">'+
-          '<label>架上</label>'+
-          renderExprEditor('shelf')+
-        '</div>'+
-        '<div class="num-box" id="stock-box">'+
-          '<label>庫存</label>'+
-          renderExprEditor('stock')+
-        '</div>'+
+        (isStyleLocked(st.style)
+          ? (lockedNumBoxHtml('架上', shelfVal) + lockedNumBoxHtml('庫存', stockVal))
+          : ('<div class="num-box" id="shelf-box">'+
+              '<label>架上</label>'+
+              renderExprEditor('shelf')+
+            '</div>'+
+            '<div class="num-box" id="stock-box">'+
+              '<label>庫存</label>'+
+              renderExprEditor('stock')+
+            '</div>'))+
       '</div>'+
       '<div class="sum-row"><span class="sum-label">加總</span><span class="sum-val" id="sum-val">'+total+'</span></div>'+
       '<div class="nav-row">'+
@@ -6990,6 +7034,14 @@ function persistCurrentInputs(){
   // 兩欄都沒動就不要送：以前只是路過一格也會整格重寫一次，等於拿自己螢幕上的舊值去蓋別人剛存的
   if(!shelfChanged && !stockChanged) return true;
   var changed = (shelfChanged && stockChanged) ? "both" : (shelfChanged ? "shelf" : "stock");
+  // 認領鎖定：使用者可能在認領生效前就打好了數字，同步進來才知道被鎖。
+  // 這種情況一律擋掉(跟使用者確認過的做法)，但一定要讓他看到自己打了什麼，不能默默吞掉。
+  if(isStyleLocked(st.style)){
+    state.failedSaveKeys[key] = { style:st.style, color:col.name, size:size,
+      shelfRaw:shelfRaw, stockRaw:stockRaw, editor:getRecountUserName(), changed:changed, lockedError:true };
+    renderSaveErrorPanel();
+    return true;
+  }
   saveCountOptimistic(st.style, col.name, size, shelfRaw, stockRaw, changed);
   return true;
 }
