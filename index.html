@@ -507,6 +507,80 @@
   .chip.active{ background:var(--ink); color:#fff; border-color:var(--ink); }
   .chip.done{ border-color:var(--good); color:var(--good); }
   /* summary table */
+  .table-wrap{ overflow-x:auto; }
+
+  /* ===== 電腦版明細（由 #app.dt 控制，見 isDetailDesktop）=====
+     不是用 @media 自動判斷：側邊面板、分割畫面都會讓寬度判斷失準。
+     手機只要沒按過那顆切換鈕就永遠是手機版，版面一個像素都不會變。 */
+  #app.view-summary.dt{ max-width: 1500px; }
+  #app.view-summary.dt .panel p,
+  #app.view-summary.dt .panel .sub,
+  #app.view-summary.dt .panel .hint{ max-width: 760px; }
+  #app.view-summary.dt .panel .btn,
+  #app.view-summary.dt .panel select,
+  #app.view-summary.dt .panel input[type="text"]{ max-width: 420px; }
+  /* 電腦版：面板的說明文字和選項置中。
+     寬版面之後這些東西全部擠在最左邊、右半邊一片空白，看起來很不平衡。
+     表格和品牌/型號那幾層要排除掉——那裡面的內容必須維持靠左，不然整張表會亂掉。 */
+  #app.view-summary.dt .panel{ text-align:center; }
+  #app.view-summary.dt .panel .table-wrap,
+  #app.view-summary.dt .panel .color-blocks,
+  #app.view-summary.dt .panel .brand-group,
+  #app.view-summary.dt .panel .style-group{ text-align:left; }
+  #app.view-summary.dt .panel p,
+  #app.view-summary.dt .panel .sub,
+  #app.view-summary.dt .panel .hint,
+  #app.view-summary.dt .panel .btn,
+  #app.view-summary.dt .panel select,
+  #app.view-summary.dt .panel input[type="text"]{ margin-left:auto; margin-right:auto; }
+  /* 這兩層原本用 overflow:hidden 切圓角，但非 visible 的祖先會讓裡面的 sticky 表頭失效 */
+  #app.view-summary.dt .brand-group,
+  #app.view-summary.dt .style-group{ overflow: visible; }
+  #app.view-summary.dt .brand-group-header,
+  #app.view-summary.dt .style-group-header{ border-radius: inherit; }
+
+  /* 一色一塊，左右並排。顏色名在區塊標題上，不用每一列重複 */
+  /* 欄數交給瀏覽器算：每塊至少 360px，螢幕越寬自動排越多欄（筆電 2 欄、大螢幕 3 欄）。
+     寫死欄數的話，1600px 會變成兩塊各 750px，數字又被拉得很開，反而不好對。 */
+  .color-blocks{
+    display:grid; grid-template-columns:repeat(auto-fit, minmax(360px, 1fr));
+    gap:16px; padding:4px 2px 10px; align-items:start;
+  }
+  .color-block{ border:1px solid var(--line); border-radius:10px; overflow:hidden; background:#fff; }
+  .color-block.has-missing{ border-left:4px solid #e87a3e; }
+  .cb-head{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:10px 14px; background:#faf7f1; border-bottom:1px solid var(--line);
+  }
+  .cb-name{ font-size:15px; font-weight:800; }
+  .cb-total{ font-size:13px; color:var(--muted); font-weight:700; }
+  .cb-missing{ font-size:12px; color:#c45a1e; font-weight:800; }
+  .color-block table.summary{ margin:0; }
+  /* 電腦版看螢幕的距離比手機遠，行高和字體都要放大一階 */
+  .color-block table.summary{ table-layout:fixed; width:100%; }
+  .color-block table.summary th,
+  .color-block table.summary td{ padding:10px 10px; font-size:15px; }
+  /* 尺寸欄不用那麼寬，數字欄靠近一點，眼睛橫移的距離才短 */
+  .color-block table.summary th:nth-child(1), .color-block table.summary td:nth-child(1){ width:62px; }
+  .color-block table.summary th:nth-child(5), .color-block table.summary td:nth-child(5){ width:70px; }
+  /* 數字是靠右對齊的，欄位標題也要靠右，不然標題跟數字對不在一起看起來很亂 */
+  .color-block table.summary th:nth-child(2),
+  .color-block table.summary th:nth-child(3),
+  .color-block table.summary th:nth-child(4){ text-align:right; }
+  .color-block table.summary th:nth-child(5){ text-align:center; }
+  .color-block table.summary th{ font-size:13px; }
+  /* 捲到下面還看得出哪一欄是架上、哪一欄是庫存 */
+  .color-block table.summary thead th{
+    position:sticky; top: var(--topbar-h, 56px); z-index:3;
+    background:#fff; box-shadow:0 1px 0 var(--line);
+  }
+  .color-block tr.cb-sub td{ background:#faf7f1; }
+  /* 滑鼠移過去整列亮起來；點一下釘住，打 ERP 時視線回來不會跳行 */
+  .color-block tbody tr.dt-row{ cursor:pointer; }
+  .color-block tbody tr.dt-row:hover td{ background:#fff3e8; }
+  .color-block tbody tr.dt-row.row-pinned td{ background:#ffe4cc !important; font-weight:700; }
+  .color-block tbody tr.dt-row.row-pinned td:first-child{ box-shadow: inset 4px 0 0 var(--accent); }
+
   table.summary{
     width:100%; border-collapse:collapse; font-size:13.5px;
   }
@@ -938,6 +1012,7 @@ async function apiGet(action){
   if(!res.ok) throw new Error("API GET failed: " + res.status);
   return await res.json();
 }
+
 async function apiPost(payload){
   var res;
   try{
@@ -1618,6 +1693,46 @@ function buildPushRowHtml(){
   }
   return '<div class="' + cls + '"><span class="push-text">' + text + '</span>' + btn + '</div>';
 }
+
+// ---------- 電腦版明細 ----------
+// 用手動開關決定，不靠視窗寬度猜：側邊面板、分割畫面、縮小的視窗都會讓自動判斷失準，
+// 而且 Key in 人員開一次就固定，比每次看視窗多大更可靠。沒設定過才用寬度當預設值。
+var DETAIL_DESKTOP_KEY = "detailDesktopMode";
+function isDetailDesktop(){
+  try{
+    var v = localStorage.getItem(DETAIL_DESKTOP_KEY);
+    if(v === "1") return true;
+    if(v === "0") return false;
+  }catch(e){}
+  return window.innerWidth >= 900;   // 沒選過的話，大螢幕預設給電腦版
+}
+function setDetailDesktop(on){
+  try{ localStorage.setItem(DETAIL_DESKTOP_KEY, on ? "1" : "0"); }catch(e){}
+  render();
+}
+
+// 量出工具標題列的實際高度，讓固定表頭剛好停在它下面（各頁高度不一樣，寫死會對不準）
+function syncTopbarHeight(){
+  try{
+    var bar = document.querySelector('.topbar');
+    var h = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+    document.documentElement.style.setProperty('--topbar-h', (h || 56) + 'px');
+  }catch(e){}
+}
+window.addEventListener('resize', syncTopbarHeight);
+
+// 電腦版：點一下把那一列釘住，再點一次取消。同一時間只釘一列。
+// 點到列裡的按鈕（標記、備註那些）不算，不然會互相打架。
+document.addEventListener('click', function(ev){
+  var tr = ev.target && ev.target.closest ? ev.target.closest('tr.dt-row') : null;
+  if(!tr) return;
+  if(ev.target.closest('button, a, input, select')) return;
+  var wasPinned = tr.classList.contains('row-pinned');
+  Array.prototype.forEach.call(document.querySelectorAll('tr.row-pinned'), function(x){
+    x.classList.remove('row-pinned');
+  });
+  if(!wasPinned) tr.classList.add('row-pinned');
+}, true);
 
 // ---------- 新複盤任務警示 ----------
 // 被指派的人多半正在盤點，而盤點畫面刻意不隨背景同步重畫，所以這個警示跟其他彈窗一樣放在 #app 之外，
@@ -3045,6 +3160,14 @@ function organizeSetupPanels(app){
 }
 
 function render(){
+  // 只有明細頁要套用電腦版的寬版面，其他頁維持原本的窄版置中
+  try{
+    var _app = document.getElementById('app');
+    if(_app) _app.classList.toggle('view-summary', state.view === 'summary');
+    if(_app) _app.classList.toggle('dt', state.view === 'summary' && isDetailDesktop());
+    // 標題列要等這一頁畫好才量得準（render 這時候還沒換掉畫面，量到的會是上一頁的高度）
+    requestAnimationFrame(syncTopbarHeight);
+  }catch(e){}
   var app = document.getElementById("app");
   if(state.view === "home") app.innerHTML = renderHome();
   else if(state.view === "brandModels") app.innerHTML = renderBrandModels();
@@ -4035,10 +4158,13 @@ function renderSummary(){
 
   // 先把所有資料按品牌分組
   function buildStyleTableHtml(st){
-    var html = '<div style="overflow-x:auto;">'+
+    var html = '<div class="table-wrap">'+
       '<table class="summary"><thead><tr><th><span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:#e87a3e; margin-right:4px; vertical-align:middle;"></span>顏色</th><th>尺寸</th><th>架上</th><th>庫存</th><th>加總</th><th>複盤</th></tr></thead><tbody>';
     var styleShelf=0, styleStock=0, styleTotal=0, missingCount=0;
-    st.colors.forEach(function(col){
+    // 電腦版要把同一色的列收成一個區塊（顏色名當標題，不用每列重複 8 次），所以邊跑邊收
+    var colorBlocks = [];
+    st.colors.forEach(function(col, colIdx){
+      colorBlocks[colIdx] = { name: col.name, rows:'', missing:0, shelf:0, stock:0, total:0 };
       col.sizes.forEach(function(sz){
         var key = keyFor(st.style, col.name, sz);
         var c = state.counts[key];
@@ -4113,10 +4239,15 @@ function renderSummary(){
             ? '<td class="num" style="white-space:nowrap;"><button class="mini-btn" data-action="mark-recount" data-style="'+escapeHtml(st.style)+'" data-color="'+escapeHtml(col.name)+'" data-size="'+escapeHtml(sz)+'">標記</button></td>'
             : '<td class="num" style="white-space:nowrap;"><span class="mini-btn" style="cursor:default;">標記</span></td>';
         }
-        html += '<tr'+rowStyle+'>'+colorCell+'<td>'+escapeHtml(sz)+'</td>'+
-          shelfCell + stockCell +
-          '<td class="num"><strong>'+(total===""?'—':total)+'</strong></td>'+
-          recountCell + '</tr>';
+        // 尺寸以後的欄位兩種版面共用，只有「顏色」欄手機版才需要（電腦版顏色在區塊標題上）
+        var rowInner = '<td>'+escapeHtml(sz)+'</td>'+ shelfCell + stockCell +
+          '<td class="num"><strong>'+(total===""?'—':total)+'</strong></td>'+ recountCell;
+        html += '<tr class="dt-row colgrp-'+(colIdx%2)+'"'+rowStyle+'>'+colorCell+rowInner+'</tr>';
+        var cb = colorBlocks[colIdx];
+        cb.rows += '<tr class="dt-row"'+rowStyle+'>'+rowInner+'</tr>';
+        if(isMissing) cb.missing++;
+        if(c){ cb.shelf += Number(c.shelf)||0; cb.stock += Number(c.stock)||0;
+               cb.total += (Number(c.shelf)||0)+(Number(c.stock)||0); }
         tsvLines.push([st.style, col.name, sz, shelf, stock, total].join("\t"));
         if(c){ styleShelf+=Number(c.shelf)||0; styleStock+=Number(c.stock)||0; styleTotal+=(Number(c.shelf)||0)+(Number(c.stock)||0); }
       });
@@ -4126,6 +4257,27 @@ function renderSummary(){
       '<td class="num"><strong>'+styleStock+'</strong></td>'+
       '<td class="num"><strong>'+styleTotal+'</strong></td><td></td></tr>';
     html += '</tbody></table></div>';
+
+    // 電腦版：一色一塊、左右並排。只產生其中一種版面，不要兩種都塞進畫面——
+    // 明細動輒幾千列，重複產生一份等於白白多一倍的負擔。切換時會重新 render。
+    if(isDetailDesktop()){
+      html = '<div class="color-blocks">' + colorBlocks.map(function(cb){
+        return '<div class="color-block'+(cb.missing?' has-missing':'')+'">'+
+          '<div class="cb-head">'+
+            '<span class="cb-name">'+escapeHtml(cb.name)+'</span>'+
+            (cb.missing ? '<span class="cb-missing">'+cb.missing+' 格未填</span>'
+                        : '<span class="cb-total">合計 '+cb.total+'</span>')+
+          '</div>'+
+          '<table class="summary cb-table"><thead><tr>'+
+            '<th>尺寸</th><th>架上</th><th>庫存</th><th>加總</th><th>複盤</th>'+
+          '</tr></thead><tbody>'+ cb.rows +
+          '<tr class="cb-sub"><td><strong>小計</strong></td>'+
+            '<td class="num"><strong>'+cb.shelf+'</strong></td>'+
+            '<td class="num"><strong>'+cb.stock+'</strong></td>'+
+            '<td class="num"><strong>'+cb.total+'</strong></td><td></td></tr>'+
+          '</tbody></table></div>';
+      }).join('') + '</div>';
+    }
     return {html:html, total:styleTotal, missing:missingCount};
   }
 
@@ -4279,7 +4431,7 @@ function renderSummary(){
       '<button class="btn secondary" data-action="download-erp">匯出這個款式（ERP 格式）</button>'+
     '</div>'+
     '<div class="panel">'+
-      '<h2>明細（依品牌分組）</h2>'+
+      '<h2>明細（依品牌分組）<button class="mini-btn" data-action="toggle-detail-desktop" style="float:right; margin-top:-2px;">'+(isDetailDesktop() ? '切回手機版版面' : '切換成電腦版版面')+'</button></h2>'+
       '<p class="sub">點品牌標題展開或收合該品牌的明細。整體加總：<strong style="color:var(--accent-deep);">'+grandTotal+'</strong>'+
         (grandMissing > 0 ? ' · <strong style="color:#e87a3e;">尚有 '+grandMissing+' 筆未輸入</strong>' : ' · <strong style="color:#2f7a3e;">已全部輸入完成 ✓</strong>')+
       '</p>'+
@@ -5685,6 +5837,9 @@ function bindEvents(){
           showToast('解除失敗：' + (e && e.message ? e.message : '請檢查網路'));
           el.disabled = false; el.textContent = '解除';
         }
+      }
+      else if(action === 'toggle-detail-desktop'){
+        setDetailDesktop(!isDetailDesktop());
       }
       else if(action === 'test-push'){
         var tpName = el.getAttribute('data-name');
