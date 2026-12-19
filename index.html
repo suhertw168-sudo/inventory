@@ -697,6 +697,11 @@
   .recount-progress-row:last-child{ border-bottom:none; }
   .recount-progress-row .rp-cell{ color:var(--ink); font-weight:700; }
   .recount-progress-row .rp-status{ color:var(--muted); font-size:13px; text-align:right; white-space:nowrap; }
+  /* 每一格的架上／庫存數量，放在格位名稱底下當第二行（手機寬度塞不下同一行） */
+  .recount-progress-row{ flex-wrap:wrap; }
+  .rp-left{ flex:1; min-width:0; }
+  .rp-nums{ margin-top:3px; font-size:12px; color:var(--muted); font-weight:600; }
+  .rp-nums b{ color:var(--ink); font-weight:800; }
   /* 複盤清單項目 */
   .recount-item{
     border:1px solid var(--line); border-radius:12px;
@@ -1425,20 +1430,39 @@ function openRecountProgressModal(styleName){
       col.sizes.forEach(function(sz){
         var key = keyFor(styleName, col.name, sz);
         if(!state.recounts[key]) return;
-        rows.push({ label: col.name+' - '+sz, status: computeRecountCellStatusText(key) });
+        rows.push({ key: key, label: col.name+' - '+sz, status: computeRecountCellStatusText(key) });
       });
     });
   } else {
     Object.keys(state.recounts).forEach(function(key){
       var parts = key.split("|");
       if(parts[0] !== styleName) return;
-      rows.push({ label: parts[1]+' - '+parts[2], status: computeRecountCellStatusText(key) });
+      rows.push({ key: key, label: parts[1]+' - '+parts[2], status: computeRecountCellStatusText(key) });
     });
   }
+
+  // 每一格的架上／庫存。數字一律取 state.counts（也就是「彙總現在的值」）：
+  // 已回寫的格子，counts 已經是複盤後的數字；還沒回寫的，counts 還是第一次盤點的數字。
+  // 這樣這裡的數字跟型號列上的「合計」是同一套數，不會對不起來。
+  // 刻意只顯示「已經生效」的數字：複盤填了但還沒按「完成回寫」的數字不在這裡出現，
+  // 免得被當成已經算數的量。要看那些數字請進複盤頁。
+  function n(v){ var x = Number(v); return isFinite(x) ? x : 0; }
+  function fmt(v){ return n(v).toLocaleString('en-US'); }
+
+  var rowsHtml = rows.map(function(row){
+    var c = state.counts[row.key] || {};
+    var shelf = n(c.shelf), stock = n(c.stock);
+    return '<div class="recount-progress-row">'+
+      '<span class="rp-left">'+
+        '<span class="rp-cell">'+escapeHtml(row.label)+'</span>'+
+        '<div class="rp-nums">架上 <b>'+fmt(shelf)+'</b>・庫存 <b>'+fmt(stock)+'</b>・合計 <b>'+fmt(shelf+stock)+'</b></div>'+
+      '</span>'+
+      '<span class="rp-status">'+escapeHtml(row.status)+'</span>'+
+    '</div>';
+  }).join("");
+
   body.innerHTML = rows.length
-    ? rows.map(function(row){
-        return '<div class="recount-progress-row"><span class="rp-cell">'+escapeHtml(row.label)+'</span><span class="rp-status">'+escapeHtml(row.status)+'</span></div>';
-      }).join("")
+    ? rowsHtml
     : '<div class="sub">目前沒有已標記的複盤格。</div>';
   // 「完成重登」按鈕只在這個型號目前正是 needsRelog 狀態、且身分是 key in(或主管)時才顯示，
   // 跟徽章本身共用同一套判定（見 computeStyleConfirmStatus），避免彈窗跟徽章對不起來；徽章跟這個
@@ -3420,7 +3444,54 @@ function organizeSetupPanels(app){
   });
 }
 
+// ---------- 橫向捲動條（顏色列／尺寸列／各種篩選列）的位置保留 ----------
+// render() 是整頁 innerHTML 重畫，橫條每次都是全新的元素，捲動位置會歸零 → 跳回最左邊第一個。
+// 盤點時滑到後面的顏色、點下去，畫面卻跳回第一個顏色，就是這個原因。
+// 作法：重畫前把每條橫條捲到哪裡記下來，重畫後放回去；放回去之後，只有在「選中的那顆看不到」
+// 的時候才把它捲進視野（例如按「下一項」自動跳到螢幕外的顏色）。看得到就完全不動。
+var chipStripScroll = {};   // view -> [每條橫條的 scrollLeft]
+var lastRenderedView = null;
+
+function captureChipStripScroll(view){
+  if(!view) return;
+  var app = document.getElementById("app");
+  if(!app) return;
+  var strips = app.querySelectorAll(".chip-strip");
+  if(!strips.length) return;
+  var arr = [];
+  for(var i = 0; i < strips.length; i++) arr.push(strips[i].scrollLeft);
+  chipStripScroll[view] = arr;
+}
+
+// 選中的那顆如果超出可視範圍，用最小幅度把它捲進來（不置中，免得整條大幅跳動）
+function ensureActiveChipVisible(strip){
+  var active = strip.querySelector(".chip.active, .chip.marked, .mini-btn.marked");
+  if(!active) return;
+  var sr = strip.getBoundingClientRect();
+  var ar = active.getBoundingClientRect();
+  var pad = 12;
+  if(ar.left < sr.left + pad){
+    strip.scrollLeft -= (sr.left + pad - ar.left);
+  } else if(ar.right > sr.right - pad){
+    strip.scrollLeft += (ar.right - (sr.right - pad));
+  }
+}
+
+function restoreChipStripScroll(view){
+  var app = document.getElementById("app");
+  if(!app) return;
+  var strips = app.querySelectorAll(".chip-strip");
+  if(!strips.length) return;
+  // 只有「同一頁重畫」才還原位置；換頁的話從頭開始才合理
+  var saved = (lastRenderedView === view) ? chipStripScroll[view] : null;
+  for(var i = 0; i < strips.length; i++){
+    if(saved && typeof saved[i] === "number") strips[i].scrollLeft = saved[i];
+    ensureActiveChipVisible(strips[i]);
+  }
+}
+
 function render(){
+  captureChipStripScroll(lastRenderedView);
   // 只有明細頁要套用電腦版的寬版面，其他頁維持原本的窄版置中
   try{
     var _app = document.getElementById('app');
@@ -3442,6 +3513,8 @@ function render(){
     if(isManager()) app.innerHTML = renderAssign();
     else { state.view = "recount"; app.innerHTML = renderRecount(); }
   }
+  restoreChipStripScroll(state.view);
+  lastRenderedView = state.view;
   bindEvents();
 }
 
