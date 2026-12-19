@@ -1002,10 +1002,15 @@ var APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwmO5IsfDIufHan6Y
 // 管理員密碼（按右上角「管理用設定」時會詢問）。需要修改密碼時，直接改這一行的引號內文字即可
 var ADMIN_PASSWORD = "6666";
 
-// 第二輪複盤／品牌負責人功能總開關：關閉時只隱藏「開新一輪」的入口跟「品牌負責人」設定面板，
-// 不刪除任何程式碼或資料——既有的第二輪資料照樣能被主管填完、回寫收尾（唯讀的意思是一般成員
-// 仍被鎖住不能填，不是連主管都不能收尾）。改回 true 立即全數恢復。
-var ENABLE_SECOND_ROUND = false;
+// 「重新複盤」：已回寫的格子可以在明細頁重新打開，退回待複盤狀態、清掉指派，由主管重新分配。
+// 用途是救「複盤時打太快就按下回寫、後面再也改不了」這種情況，所以不限次數——第二次手滑也要救得回來。
+// 重新打開不會動彙總裡的數字：按下去時那個數字仍是目前最新的盤點結果，要等新的複盤確認回寫才會變。
+var ENABLE_REOPEN_RECOUNT = true;
+
+// 品牌負責人：複盤只做一輪之後就用不到了，整套關閉。
+// 關閉時「重新打開」的格子一律回到主管指派（跟第一次複盤同一套規則），而不是自動歸品牌負責人。
+// 只關入口與路由判定，state.brandOwners 跟後端分頁都原封不動，之後要恢復改回 true 即可。
+var ENABLE_BRAND_OWNERS = false;
 
 var state = {
   structure: null,      // 只含「沒被隱藏」的顏色；被隱藏的顏色收在 hiddenStash，存回後端時再合併回去
@@ -1390,7 +1395,8 @@ function computeRecountCellStatusText(key){
   if(!r) return "";
   var assignee = String(r.assignee || "").trim();
   if(r.confirmed){
-    var statusWord = r.everReopened ? "已定案" : "已回寫";
+    // 可以無限次重新打開，所以沒有「已定案」這種終點狀態了，一律顯示「已回寫」
+    var statusWord = "已回寫";
     if(r.corrected){
       var origBy = String(r.originalConfirmedBy || "").trim() || "—";
       var curBy = String(r.confirmedBy || "").trim() || "—";
@@ -1400,7 +1406,7 @@ function computeRecountCellStatusText(key){
   }
   if(isSecondRoundRecount(r)){
     var owners = recountResponsibleNames(key);
-    return owners.length ? ("第二輪處理中(負責人:"+owners.join("、")+")") : "第二輪處理中";
+    return owners.length ? ("重新複盤中(負責人:"+owners.join("、")+")") : "重新複盤中(待指派)";
   }
   var editingBy = String(r.editingBy || "").trim();
   var editingAt = r.editingAt ? new Date(r.editingAt).getTime() : 0;
@@ -2013,7 +2019,7 @@ function visibleRecountKeys(){
   if(!myName) return [];
   return allKeys.filter(function(k){
     var r = state.recounts[k];
-    if(isSecondRoundRecount(r)){
+    if(usesBrandOwnerRouting(r)){
       return brandOwnersForKey(k).indexOf(myName) !== -1;
     }
     if(r.confirmed) return false;
@@ -2050,7 +2056,7 @@ function computeRecountBadge(r, isDoneNow){
   var editingAt = r.editingAt ? new Date(r.editingAt).getTime() : 0;
   // 第二輪格子不顯示「複盤中」提醒：後端開第二輪時已經會清 I/J 欄，這裡是前端雙保險，
   // 避免舊資料還沒同步完的空窗期誤顯示上一輪殘留的「⏳ OO 複盤中」
-  var isEditingFresh = !!editingBy && (Date.now() - editingAt) < RECOUNT_EDITING_TTL_MS && !isSecondRoundRecount(r);
+  var isEditingFresh = !!editingBy && (Date.now() - editingAt) < RECOUNT_EDITING_TTL_MS && !usesBrandOwnerRouting(r);
   var myName = getRecountUserName();
 
   if(isDoneNow && assignee){
@@ -3621,7 +3627,7 @@ function renderAssignChecklistStep(){
     var rowR = state.recounts[k];
 
     // 第二輪格子不走指派：已經自動歸品牌負責人管，這裡只顯示狀態，不能勾選、也不能再手動改派
-    if(isSecondRoundRecount(rowR)){
+    if(usesBrandOwnerRouting(rowR)){
       var rowOwners = brandOwnersForKey(k);
       var ownerBadgeHtml = rowOwners.length > 0
         ? '<span class="assign-badge assign-badge-second-round">第二輪，已自動歸：'+escapeHtml(rowOwners.join('、'))+'</span>'
@@ -3680,7 +3686,7 @@ function renderAssignChecklistStep(){
     var total = keysForStyle.length;
     var assignableKeys = keysForStyle.filter(function(k){
       var kr = state.recounts[k];
-      return !isSecondRoundRecount(kr) && !(kr && kr.confirmed);
+      return !usesBrandOwnerRouting(kr) && !(kr && kr.confirmed);
     });
     var assignedCount = assignableKeys.filter(function(k){ return !!String(state.assignments[k]||"").trim(); }).length;
     var unassignedCount = assignableKeys.length - assignedCount;
@@ -4311,9 +4317,9 @@ function renderSetup(){
           '<button class="btn" data-action="add-keyin">設為 key in 人員</button>'
         : '<p class="sub" style="margin-top:14px;">'+(state.people.length === 0 ? '請先在上面「人員名單管理」新增人員，才能挑人設為 key in 人員。' : '人員名單裡的人都已經是 key in 人員了。')+'</p>')+
     '</div>'+
-    // 第二輪功能關閉時整面隱藏品牌負責人設定：只藏入口，state.brandOwners 資料本身不動，
-    // 之後改回 ENABLE_SECOND_ROUND=true 這個面板會原樣恢復。
-    (ENABLE_SECOND_ROUND ?
+    // 品牌負責人關閉時整面隱藏：只藏入口，state.brandOwners 資料本身不動，
+    // 之後改回 ENABLE_BRAND_OWNERS=true 這個面板會原樣恢復。
+    (ENABLE_BRAND_OWNERS ?
     '<div class="panel">'+
       '<h2>品牌負責人</h2>'+
       '<p class="sub">每個品牌最多設定兩位負責人。複盤進入第二輪時，指派頁會標示這個品牌的負責人，指派給非負責人時會提醒一次（不強制鎖，主管仍可指派給別人）。選單選「（不設定）」再按設定，等於清空那個位置。</p>'+
@@ -4588,10 +4594,9 @@ function renderSummary(){
           ? '<td class="num">'+stock+'</td>'
           : '<td class="num" style="color:#e87a3e; font-weight:700;">未填</td>';
         // 複盤標記欄：要不要複盤是 key in 人員依 ERP 比對在這裡決定的，所以標記/取消/再標記都在這裡做。
-        // 四種狀態：未標記(標記)／已標記未確認(已標記，點了取消)／已確認(第一輪確認，點了開啟第二輪，
-        // 第二輪功能關閉中則變成不可點的純標籤，見 ENABLE_SECOND_ROUND)／已定案(第二輪或之後確認過，
-        // 不能再點開下一輪)。已確認的格子不再能從這裡整筆刪除——真的要修正已回寫錯誤的數字，
-        // 改到複盤頁「顯示已完結」清單裡讓主管修正回寫（見 buildRecountConfirmSectionHtml）。
+        // 三種狀態：未標記(標記)／已標記未確認(已標記，點了取消)／已回寫(點「重新複盤」可以重新打開)。
+        // 已確認的格子不能從這裡整筆刪除，只能重新打開——刪掉會連稽核紀錄一起不見。
+        // 主管另外還有一條路：複盤頁「顯示已完結」清單裡可以直接修正回寫的數字，不用重跑一輪。
         var recountR = state.recounts[key];
         var isMarked = !!recountR;
         var recountCell;
@@ -4614,15 +4619,14 @@ function renderSummary(){
           // 已定案(第二輪或之後的確認)改成不可點的 <span>，不是 <button>，避免被誤觸開出不存在的第三輪入口；
           // 判定用後端的 everReopened 旗標(一旦開過下一輪就永久是 true)，不用數值比對猜，避免複盤結果
           // 剛好跟原數字一樣時誤判成「還是第一輪」。
+          // 已回寫的格子可以「重新複盤」，而且不限次數——這顆按鈕就是為了救「打太快按下回寫」，
+          // 第二次手滑也要救得回來，所以不再用 everReopened 把它永久鎖成「已定案」。
           var markToggleBtnHtml;
-          if(recountR.confirmed && recountR.everReopened){
-            markToggleBtnHtml = '<span class="mini-btn locked-final" title="第二輪(或之後)確認回寫的最終定案，不能再開下一輪">已定案</span>';
-          } else if(recountR.confirmed && !ENABLE_SECOND_ROUND){
-            // 第二輪功能關閉中：這裡只變成不可點的純標籤，不開放再開下一輪(見 ENABLE_SECOND_ROUND)
-            markToggleBtnHtml = '<span class="mini-btn marked" title="第二輪複盤功能目前關閉中" style="cursor:default;">已複盤</span>';
+          if(recountR.confirmed && !ENABLE_REOPEN_RECOUNT){
+            markToggleBtnHtml = '<span class="mini-btn marked" title="重新複盤功能目前關閉中" style="cursor:default;">已複盤</span>';
           } else if(recountR.confirmed){
             markToggleBtnHtml = canOpRecount
-              ? '<button class="mini-btn marked" data-action="remark-recount-next-round" data-style="'+escapeHtml(st.style)+'" data-color="'+escapeHtml(col.name)+'" data-size="'+escapeHtml(sz)+'">已複盤</button>'
+              ? '<button class="mini-btn marked" title="數字不對的話按這裡重新打開，這一格會退回待複盤、由主管重新指派" data-action="remark-recount-next-round" data-style="'+escapeHtml(st.style)+'" data-color="'+escapeHtml(col.name)+'" data-size="'+escapeHtml(sz)+'">重新複盤</button>'
               : '<span class="mini-btn marked" style="cursor:default;">已複盤</span>';
           } else {
             markToggleBtnHtml = canOpRecount
@@ -4898,6 +4902,12 @@ function brandOfRecountKey(key){
 // 取得某個複盤 key 所屬品牌的負責人名單（最多兩位，沒設定品牌負責人或沒品牌回傳空陣列）——
 // 第二輪格子的「自動可見範圍」(visibleRecountKeys)跟「誰能填數字」(canEditRecountKey)共用
 // 同一份判斷，避免各寫一份邏輯之後跑掉不同步。
+// 這一格要不要走「品牌負責人」那套歸屬規則。品牌負責人關閉時一律回傳 false，
+// 於是重新打開的格子就跟第一次複盤完全一樣：由主管指派、被指派的人就能填。
+function usesBrandOwnerRouting(r){
+  return ENABLE_BRAND_OWNERS && isSecondRoundRecount(r);
+}
+
 function brandOwnersForKey(key){
   var brand = brandOfRecountKey(key);
   if(!brand) return [];
@@ -4910,7 +4920,7 @@ function brandOwnersForKey(key){
 // 那個欄位要盤完才有值，拿來篩人的話「指派了但還沒盤」的格子永遠篩不到，主管想追蹤的對象反而消失。
 function recountResponsibleNames(key){
   var r = state.recounts[key];
-  if(isSecondRoundRecount(r)) return brandOwnersForKey(key);
+  if(usesBrandOwnerRouting(r)) return brandOwnersForKey(key);
   var a = String(state.assignments[key] || "").trim();
   return a ? [a] : [];
 }
@@ -4921,7 +4931,7 @@ function recountResponsibleNames(key){
 // 看得到清單(visibleRecountKeys)就代表已經被指派，跟現行規則一致。
 function canEditRecountKey(key, r){
   if(isManager()) return true;
-  if(isSecondRoundRecount(r)){
+  if(usesBrandOwnerRouting(r)){
     var myName = getRecountUserName();
     return !!myName && brandOwnersForKey(key).indexOf(myName) !== -1;
   }
@@ -4939,7 +4949,7 @@ function patchRecountItemDisplay(itemEl, key, wasDone, isDoneNow){
   // 第二輪/負責人/編輯權限：清單本身不會因背景同步增減項目(見上面呼叫端的說明)，但格子的
   // 「能不能編輯」會因為別人把這格推進第二輪而改變，所以這裡要先算好，後面同時拿來鎖輸入框、
   // 更新完成回寫按鈕、更新主管視角的指派徽章。
-  var secondRoundNow = isSecondRoundRecount(r);
+  var secondRoundNow = usesBrandOwnerRouting(r);
   var keyOwners = secondRoundNow ? brandOwnersForKey(key) : [];
   var editableNow = canEditRecountKey(key, r);
   var c = state.counts[key];
@@ -5547,7 +5557,7 @@ function renderRecount(){
     var badge = computeRecountBadge(r, recountVal !== null);
     var countedBy = (firstSource && firstSource.countedBy) ? String(firstSource.countedBy).trim() : "";
     // 第二輪判定跟負責人名單：第二輪格子不走指派，這裡先算出來給指派徽章、鎖定提示、完成回寫按鈕共用
-    var secondRoundNow = isSecondRoundRecount(r);
+    var secondRoundNow = usesBrandOwnerRouting(r);
     var keyOwners = secondRoundNow ? brandOwnersForKey(k) : [];
     var editable = canEditRecountKey(k, r);
     // 指派標籤：只有主管看得到（非主管看到的本來就只有自己有權限的格子，不用再標一次）。
@@ -6366,7 +6376,7 @@ function bindEvents(){
         var keysToAssign = Object.keys(state.assignChecked).filter(function(k){
           if(!state.assignChecked[k]) return false;
           var kr = state.recounts[k];
-          return !isSecondRoundRecount(kr) && !(kr && kr.confirmed);
+          return !usesBrandOwnerRouting(kr) && !(kr && kr.confirmed);
         });
         if(keysToAssign.length === 0){ showToast('請勾選要指派的格子'); return; }
 
@@ -6481,7 +6491,7 @@ function bindEvents(){
       }
 
       else if(action === 'remark-recount-next-round'){
-        // 彙總明細的「已複盤」按鈕：不是取消，是開啟第二輪——上一輪的確認紀錄會保留。
+        // 彙總明細的「重新複盤」按鈕：不是取消，是把這一格重新打開——上一輪的確認紀錄會保留。
         // 真的要整筆刪掉已確認紀錄的例外情況，目前沒有入口（複盤清單頁的「取消複盤」已移除，
         // 取消標記的權責統一收回彙總明細的「已標記→取消」）。
         // 防呆：這顆按鈕理論上只有 key in 身分(或主管)看得到，這裡再擋一次避免繞過畫面觸發
@@ -6489,11 +6499,14 @@ function bindEvents(){
         var rmStyle = el.getAttribute('data-style');
         var rmColor = el.getAttribute('data-color');
         var rmSize = el.getAttribute('data-size');
-        if(!confirm('此格已複盤。若 ERP 重登後數字仍不符，將開啟第二輪複盤並自動交由品項負責人處理，確認？')){
+        if(!confirm('要把「'+rmStyle+' · '+rmColor+' · '+rmSize+'」重新打開複盤嗎？\n\n' +
+                    '・這一格會退回「待複盤」，原本的指派會清掉，需要主管重新指派\n' +
+                    '・彙總裡目前的數字不會變，要等新的複盤確認回寫才會更新\n' +
+                    '・上一輪的複盤紀錄會保留，不會不見')){
           return;
         }
         await remarkRecountForNextRoundRemote(rmStyle, rmColor, rmSize);
-        showToast('已開始新一輪複盤');
+        showToast('已重新打開，請主管重新指派');
         render_keepExpanded();
       }
 
