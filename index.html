@@ -1011,6 +1011,7 @@ var state = {
   pushDevices: null,    // 管理頁「推播通知」面板用：[{name, token, updatedAt, ua}]，null = 還沒載入
   setupOpen: null,      // 管理用設定頁各群組／區塊的展開狀態，見 organizeSetupPanels()
   hideColorStyle: "",   // 管理用設定「隱藏顏色」面板目前選的款式
+  renameColorStyle: "", // 管理用設定「重新命名顏色」面板目前選的款式
   counts: {},           // key "style|color|size" -> {shelf, stock}
   recounts: {},         // key "style|color|size" -> {shelf, stock, note, assignee, markedAt, editingBy, editingAt} 複盤任務
   recountFilter: "",    // 複盤清單的認領人篩選（空=全部）
@@ -2041,6 +2042,91 @@ function computeRecountBadge(r, isDoneNow){
 }
 
 // ---------- 複盤 API ----------
+// 顏色改名成功後，把本地這一份資料也搬過去。
+// 不能靠 syncFromBackend()——它在「管理用設定」畫面會直接 return（避免背景資料蓋掉正在編輯的設定），
+// 所以改完名畫面不會更新。這裡把所有以顏色當 key 的地方逐一搬，漏掉任何一個
+// 都會讓畫面跟後端對不起來（例如數字不見、隱藏狀態跑掉）。
+// 款式改名成功後的本地搬移。跟 renameColorLocally 同樣的理由：管理用設定畫面不會跑同步。
+// 以前這裡漏掉 recounts 和 assignments，改名後那個款式的複盤任務在畫面上會對不到款式。
+function renameStyleLocally(oldName, newName){
+  var item = state.structure.find(function(s){ return s.style === oldName; });
+  if(item) item.style = newName;
+  [state.hiddenColors, state.hiddenStash, state.hiddenSizes, state.hiddenSizeStash].forEach(function(map){
+    if(map && map[oldName]){ map[newName] = map[oldName]; delete map[oldName]; }
+  });
+  state.structure = sortStructureByStyle(state.structure);
+  var oldPrefix = oldName + "|";
+  var newPrefix = newName + "|";
+  ["counts", "recounts", "assignments"].forEach(function(name){
+    var src = state[name];
+    if(!src) return;
+    var out = {};
+    Object.keys(src).forEach(function(k){
+      out[k.indexOf(oldPrefix) === 0 ? newPrefix + k.slice(oldPrefix.length) : k] = src[k];
+    });
+    state[name] = out;
+  });
+}
+
+function renameColorLocally(style, oldColor, newColor){
+  // 1. 看得見的顏色
+  var st = null;
+  for(var i = 0; i < state.structure.length; i++){
+    if(state.structure[i].style === style){ st = state.structure[i]; break; }
+  }
+  if(st && st.colors){
+    st.colors.forEach(function(c){ if(c.name === oldColor) c.name = newColor; });
+  }
+  // 2. 被隱藏收起來的顏色
+  var stash = state.hiddenStash[style];
+  if(stash) stash.forEach(function(h){ if(h.name === oldColor) h.name = newColor; });
+
+  // 3~5. 以顏色當 key 的三張隱藏紀錄
+  [state.hiddenColors, state.hiddenSizes, state.hiddenSizeStash].forEach(function(root){
+    var m = root[style];
+    if(m && m.hasOwnProperty(oldColor)){
+      m[newColor] = m[oldColor];
+      delete m[oldColor];
+    }
+  });
+
+  // 6~8. 「款式|顏色|尺寸」當 key 的三個 map
+  var oldPrefix = style + "|" + oldColor + "|";
+  var newPrefix = style + "|" + newColor + "|";
+  ["counts", "recounts", "assignments"].forEach(function(name){
+    var src = state[name];
+    if(!src) return;
+    var out = {};
+    Object.keys(src).forEach(function(k){
+      out[k.indexOf(oldPrefix) === 0 ? newPrefix + k.slice(oldPrefix.length) : k] = src[k];
+    });
+    state[name] = out;
+  });
+}
+
+// ---------- 複盤的「送出中」保護 ----------
+// 複盤的每個動作都是樂觀更新：先改本地畫面，再把請求送出去。但後端(尤其 confirmRecount，
+// 要讀整份盤點快取)慢的時候要好幾秒，這段期間如果背景同步剛好打進來，
+// syncFromBackend() 會把 state.recounts 整份換成後端版本——而後端那時還沒寫完，
+// 於是剛剛消失的那一格又跑回清單上，要再等一次同步或手動重新整理才會不見。
+//
+// 第一次盤點那邊早就有這個保護(pendingSaveKeys / failedSaveKeys / currentEditingKey)，
+// 複盤這邊一直沒有。這組函式就是補上同一套：送出中的 key，同步時不准被後端版本蓋掉。
+// 用計數而不是布林，因為同一格可能同時有兩個請求在飛(例如連續改架上和庫存)。
+var pendingRecountKeys = {};
+
+function recountInFlightKeys(){ return Object.keys(pendingRecountKeys); }
+
+async function withRecountInFlight_(key, fn){
+  pendingRecountKeys[key] = (pendingRecountKeys[key] || 0) + 1;
+  try{
+    return await fn();
+  } finally {
+    pendingRecountKeys[key] -= 1;
+    if(pendingRecountKeys[key] <= 0) delete pendingRecountKeys[key];
+  }
+}
+
 async function markRecountRemote(style, color, size, assignee){
   var key = keyFor(style, color, size);
   // 本地先更新(樂觀更新)
@@ -2055,7 +2141,9 @@ async function markRecountRemote(style, color, size, assignee){
     editingAt: existing.editingAt || ""
   };
   try{
-    await apiPost({ action:"markRecount", style:style, color:color, size:size, assignee:assignee || "" });
+    await withRecountInFlight_(key, function(){
+      return apiPost({ action:"markRecount", style:style, color:color, size:size, assignee:assignee || "" });
+    });
   }catch(e){ console.error("mark recount failed", e); showToast("標記失敗，請檢查網路"); }
 }
 // 對一個「已確認回寫過」的格子開啟第二輪：清空這一輪的複盤數字/負責人/已確認/已重登狀態，
@@ -2075,7 +2163,9 @@ async function remarkRecountForNextRoundRemote(style, color, size){
   // 那段也會清指派，這裡只是讓本機畫面立刻反映，不用等網路來回。
   delete state.assignments[key];
   try{
-    await apiPost({ action:"markRecount", style:style, color:color, size:size, assignee:"" });
+    await withRecountInFlight_(key, function(){
+      return apiPost({ action:"markRecount", style:style, color:color, size:size, assignee:"" });
+    });
   }catch(e){
     console.error("remark recount for next round failed", e);
     state.recounts[key] = prevRecount;
@@ -2107,7 +2197,9 @@ async function unmarkRecountRemote(style, color, size){
   var key = keyFor(style, color, size);
   delete state.recounts[key];
   try{
-    await apiPost({ action:"unmarkRecount", style:style, color:color, size:size });
+    await withRecountInFlight_(key, function(){
+      return apiPost({ action:"unmarkRecount", style:style, color:color, size:size });
+    });
   }catch(e){ console.error("unmark recount failed", e); showToast("取消失敗，請檢查網路"); }
 }
 // field 為 "shelf" 或 "stock"，value 是算式文字（如 "50+30"），跟第一次盤點的欄位是同一套規則。
@@ -2120,7 +2212,9 @@ async function saveRecountValueRemote(style, color, size, field, value){
   if(editor) existing.assignee = editor;
   state.recounts[key] = existing;
   try{
-    await apiPost({ action:"saveRecountValue", style:style, color:color, size:size, field:field, value:value, editor:editor });
+    await withRecountInFlight_(key, function(){
+      return apiPost({ action:"saveRecountValue", style:style, color:color, size:size, field:field, value:value, editor:editor });
+    });
   }catch(e){ console.error("save recount value failed", e); showToast("儲存失敗，請檢查網路"); }
 }
 // 複盤備註：選填，不影響複盤完成進度的計算
@@ -2130,7 +2224,9 @@ async function saveRecountNoteRemote(style, color, size, note){
   existing.note = note;
   state.recounts[key] = existing;
   try{
-    await apiPost({ action:"saveRecountNote", style:style, color:color, size:size, note:note });
+    await withRecountInFlight_(key, function(){
+      return apiPost({ action:"saveRecountNote", style:style, color:color, size:size, note:note });
+    });
   }catch(e){ console.error("save recount note failed", e); showToast("儲存失敗，請檢查網路"); }
 }
 // 「開始複盤這一格」的提醒：架上/庫存輸入框一聚焦就送出，讓別人的手機看到「OO 複盤中」。
@@ -2201,7 +2297,9 @@ async function confirmRecountRemote(style, color, size, isCorrection){
   // 期間畫面若沒動靜，使用者會以為沒按到、或去按「立即更新」。失敗時下面的 catch 會還原並再重畫一次。
   render_keepExpanded();
   try{
-    await apiPost({ action:"confirmRecount", style:style, color:color, size:size, shelf:shelfVal, stock:stockVal, confirmedBy:confirmedBy, isCorrection: !!isCorrection });
+    await withRecountInFlight_(key, function(){
+      return apiPost({ action:"confirmRecount", style:style, color:color, size:size, shelf:shelfVal, stock:stockVal, confirmedBy:confirmedBy, isCorrection: !!isCorrection });
+    });
   }catch(e){
     console.error("confirm recount failed", e);
     state.recounts[key] = prevRecount;
@@ -3017,6 +3115,10 @@ async function syncFromBackend(){
   isSyncing = true;
   syncFromBackendPromise = (async function(){
   try{
+    // 抓資料「之前」先記下哪些複盤格子正在送出中。要在 fetch 前記，不能只看套用當下：
+    // 請求送出後才開始飛的那一筆雖然當下還沒結束，但我們拿到的 all 是更早以前的快照，
+    // 一樣不該拿去蓋掉它。套用時會跟當下的送出中清單取聯集。
+    var recountInFlightBefore = recountInFlightKeys();
     var all = await apiGet("all");
     if(!all || !Array.isArray(all.structure)) return;
     if(all.brandOrder && all.brandOrder.length){ BRAND_ORDER = all.brandOrder.map(String); }
@@ -3033,13 +3135,34 @@ async function syncFromBackend(){
       var ccol = cst.colors[state.curColorIdx];
       if(ccol) countingSlot = { style: cst.style, color: ccol.name, size: ccol.sizes[state.curSizeIdx] };
     }
-    if(all.recounts){ state.recounts = normalizeRecounts(all.recounts); }
+    // 正在送出中的複盤格子，保留本地的樂觀更新，不要被後端的舊狀態蓋回去。
+    // 沒有這段的話：按下「完成回寫」→ 那格消失 → 後端還在處理時剛好同步 →
+    // 後端回的還是「未回寫」→ 那格又跑回清單上，要再等一次同步才會不見。
+    // 本地已經刪掉的格子(取消標記)同理，要把後端版本擋掉，不然會又冒出來。
+    var recountGuard = recountInFlightBefore.concat(recountInFlightKeys());
+    if(all.recounts){
+      var incomingRecounts = normalizeRecounts(all.recounts);
+      recountGuard.forEach(function(k){
+        if(state.recounts.hasOwnProperty(k)) incomingRecounts[k] = state.recounts[k];
+        else delete incomingRecounts[k];
+      });
+      state.recounts = incomingRecounts;
+    }
     if(all.claims){ state.claims = all.claims; }
     if(all.verified){ state.verified = all.verified; }
     if(Array.isArray(all.people)){ state.people = all.people.map(String); }
     if(Array.isArray(all.managers)){ state.managers = all.managers.map(String); }
     if(Array.isArray(all.keyinUsers)){ state.keyinUsers = all.keyinUsers.map(String); }
-    if(all.assignments){ state.assignments = normalizeAssignments(all.assignments); }
+    // 指派也要同樣保護：開第二輪複盤時會樂觀地把上一輪的指派清掉，
+    // 這時被後端舊資料蓋回來的話，上一輪的人又會在清單上看到這一格。
+    if(all.assignments){
+      var incomingAssigns = normalizeAssignments(all.assignments);
+      recountGuard.forEach(function(k){
+        if(state.assignments.hasOwnProperty(k)) incomingAssigns[k] = state.assignments[k];
+        else delete incomingAssigns[k];
+      });
+      state.assignments = incomingAssigns;
+    }
     if(all.brandOwners){ state.brandOwners = normalizeBrandOwners(all.brandOwners); }
 
     // 比對：看「後端資料」有沒有真的變動，決定要不要跳出「有新資料」提示。
@@ -3627,11 +3750,19 @@ function renderHome(){
   var progressBand = homeProgressBand(pct);
 
   // 複盤任務入口：算出待複盤筆數。非主管只算指派給自己的筆數，跟點進複盤頁看到的數字一致。
+  //
+  // 主管即使「沒有待處理」也要留一個入口（只是換成低調的樣式和文字）：
+  // 複盤頁是全系統唯一能修正「已回寫數字」的地方（開「顯示已完結」→ 改數字 → 完成回寫），
+  // 但待處理歸零時這顆按鈕會消失，等於收尾階段主管就再也進不去了，只剩「取消認領改初盤」
+  // 這條會清掉核對狀態、又讓複盤紀錄對不上的路。所以主管的門一直開著。
+  // 非主管維持原樣（沒有指派給自己的就不顯示）——他們進去也只會看到空清單。
   var recountKeys = visibleRecountKeys();
   var recountCount = recountKeys.length;
   var recountEntryHtml = recountCount > 0
     ? '<button class="btn secondary" data-action="goto-recount" style="border-color:#e0b8a8; color:var(--accent-deep); margin-top:10px;">📋 複盤任務（'+recountCount+' 筆待處理）</button>'
-    : '';
+    : (isManager()
+        ? '<button class="btn secondary" data-action="goto-recount" style="margin-top:10px;">📋 複盤紀錄（查閱／修正）</button>'
+        : '');
 
   var brandGroups = computeBrandGroups();
   var rows = brandGroups.map(function(g){
@@ -3778,6 +3909,24 @@ function renderSetup(){
       '<button class="icon-btn" data-action="delete-color" data-style="'+escapeHtml(hideStyle.style)+'" data-color="'+escapeHtml(c.name)+'" style="color:var(--accent-deep); margin-left:6px;">刪除</button>'+
     '</div>'+sizeChips;
   }).join("");
+  // 顏色改名用的兩個下拉（自己一組 state，不跟上面的「編輯款式內容」共用，
+  // 免得兩邊選的款式不一樣卻看不出來）。顏色清單用 fullColorsOfStyle，已隱藏的顏色也要能改名。
+  var rcStyle = null;
+  if(state.renameColorStyle){
+    for(var rci = 0; rci < structure.length; rci++){
+      if(structure[rci].style === state.renameColorStyle){ rcStyle = structure[rci]; break; }
+    }
+  }
+  if(!rcStyle && structure.length > 0) rcStyle = structure[0];
+  var rcStyleOptions = structure.map(function(st){
+    return '<option value="'+escapeHtml(st.style)+'"'+
+      (rcStyle && st.style === rcStyle.style ? ' selected' : '')+'>'+escapeHtml(st.style)+'</option>';
+  }).join("");
+  var rcColorOptions = !rcStyle ? '' : fullColorsOfStyle(rcStyle).map(function(c){
+    var ch = isColorHidden(rcStyle.style, c.name);
+    return '<option value="'+escapeHtml(c.name)+'">'+escapeHtml(c.name)+(ch ? '（已隱藏）' : '')+'</option>';
+  }).join("");
+
   // 拖曳排序用的小方框。用「含已隱藏」的完整顏色清單，隱藏色也一起排，
   // 否則之後取消隱藏時，那個顏色的位置會跑到奇怪的地方。
   var colorOrderHtml = !hideStyle ? '' :
@@ -4031,6 +4180,24 @@ function renderSetup(){
         '<input type="text" id="rename-new" placeholder="例如：76000">'+
       '</div>'+
       '<button class="btn" data-action="rename-style">重新命名</button>'+
+    '</div>'+
+    '<div class="panel">'+
+      '<h2>重新命名顏色</h2>'+
+      '<p class="sub">會把結構設定、已經填過的盤點數字、複盤任務、複盤指派、隱藏紀錄一起改名，不會遺失資料。已隱藏的顏色也可以改。<br>'+
+        '新名稱如果在同一個款式裡已經存在，會被擋下來——否則兩個顏色會併成同一格、數字互相覆蓋。</p>'+
+      '<div class="field">'+
+        '<label>款式</label>'+
+        '<select id="rename-color-style">'+rcStyleOptions+'</select>'+
+      '</div>'+
+      '<div class="field">'+
+        '<label>要改名的顏色</label>'+
+        '<select id="rename-color-old">'+rcColorOptions+'</select>'+
+      '</div>'+
+      '<div class="field">'+
+        '<label>改成</label>'+
+        '<input type="text" id="rename-color-new" placeholder="例如：亞麻灰012">'+
+      '</div>'+
+      '<button class="btn" data-action="rename-color">重新命名顏色</button>'+
     '</div>'+
     '<div class="panel">'+
       '<h2>推播通知</h2>'+
@@ -6030,6 +6197,12 @@ function bindEvents(){
 
       else if(action === 'goto-recount'){
         state.view = "recount"; state.recountFilter = ""; state.recountBrandFilter = ""; state.recountStyleFilter = "";
+        // 主管在「沒有待處理」時點進來，想看的一定是已完結的紀錄（首頁那顆按鈕就是寫「複盤紀錄」），
+        // 所以直接幫他把「顯示已完結」打開，省掉進去看到空清單、還要自己找開關那一步。
+        // 只在清單真的空的時候才自動打開，有待處理時維持原樣（優先讓他看還沒做完的）。
+        if(isManager() && visibleRecountKeys().length === 0){
+          state.showFinalizedRecounts = true;
+        }
         ensureRecountUserName();
         render();
       }
@@ -6847,22 +7020,7 @@ function bindEvents(){
         try{
           var result = await apiPost({ action:"renameStyle", oldName:oldName, newName:newName });
           if(result && result.ok){
-            var item = state.structure.find(function(s){ return s.style === oldName; });
-            if(item) item.style = newName;
-            if(state.hiddenColors[oldName]){ state.hiddenColors[newName] = state.hiddenColors[oldName]; delete state.hiddenColors[oldName]; }
-            [state.hiddenStash, state.hiddenSizes, state.hiddenSizeStash].forEach(function(map){
-              if(map[oldName]){ map[newName] = map[oldName]; delete map[oldName]; }
-            });
-            state.structure = sortStructureByStyle(state.structure);
-            var newCounts = {};
-            Object.keys(state.counts).forEach(function(k){
-              if(k.indexOf(oldName+"|") === 0){
-                newCounts[newName+"|"+k.slice(oldName.length+1)] = state.counts[k];
-              } else {
-                newCounts[k] = state.counts[k];
-              }
-            });
-            state.counts = newCounts;
+            renameStyleLocally(oldName, newName);
             showToast("已改名，結構 "+result.structChanged+" 筆、盤點記錄 "+result.rawChanged+" 筆");
             render();
           } else {
@@ -6874,6 +7032,40 @@ function bindEvents(){
         }
         el.disabled = false;
         el.textContent = "重新命名";
+      }
+
+      else if(action === 'rename-color'){
+        var rcS  = document.getElementById('rename-color-style');
+        var rcO  = document.getElementById('rename-color-old');
+        var rcN  = document.getElementById('rename-color-new');
+        var rcStyleV = rcS ? rcS.value : "";
+        var rcOldV   = rcO ? rcO.value : "";
+        var rcNewV   = rcN ? rcN.value.trim() : "";
+        if(!rcStyleV || !rcOldV){ showToast("請先選款式和要改名的顏色"); return; }
+        if(!rcNewV){ showToast("請填入新的顏色名稱"); return; }
+        if(rcOldV === rcNewV){ showToast("新舊名稱相同，不用改"); return; }
+        if(!confirm('確定要把「'+rcStyleV+'」的顏色「'+rcOldV+'」改名成「'+rcNewV+'」嗎？\n\n' +
+                    '已填過的盤點數字、複盤任務、複盤指派都會一起搬過去。')){
+          return;
+        }
+        el.disabled = true;
+        el.textContent = "處理中…";
+        try{
+          var rcRes = await apiPost({ action:"renameColor", style:rcStyleV, oldColor:rcOldV, newColor:rcNewV });
+          if(rcRes && rcRes.ok){
+            if(rcN) rcN.value = "";
+            renameColorLocally(rcStyleV, rcOldV, rcNewV);
+            showToast("已改名：盤點數字 "+rcRes.rawChanged+" 筆、複盤 "+rcRes.recountChanged+" 筆、指派 "+rcRes.assignChanged+" 筆");
+            render();
+          } else {
+            showToast(rcRes && rcRes.error ? rcRes.error : "改名失敗，請再試一次");
+          }
+        }catch(e){
+          console.error("rename color failed", e);
+          showToast("改名失敗：" + (e && e.message ? e.message : "未知錯誤"));
+        }
+        el.disabled = false;
+        el.textContent = "重新命名顏色";
       }
 
       else if(action === 'compact-raw'){
@@ -7084,6 +7276,14 @@ function bindEvents(){
         var keepY = window.scrollY;
         render();
         window.scrollTo(0, keepY); // 重畫後停在原本的位置，不要跳回頁首
+        return;
+      }
+      if(t && t.id === 'rename-color-style'){
+        // 換款式要重畫，底下「要改名的顏色」那個下拉才會換成新款式的顏色清單
+        state.renameColorStyle = t.value;
+        var keepY2 = window.scrollY;
+        render();
+        window.scrollTo(0, keepY2);
         return;
       }
       if(t && t.id === 'bulk-import-file' && t.files && t.files[0]){
