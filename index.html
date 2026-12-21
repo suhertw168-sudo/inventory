@@ -562,6 +562,55 @@
     text-align:center; font-size:12px; color:var(--muted); margin-top:10px;
   }
   /* color chip strip */
+  /* 「只看我的／全部」切換（初盤分配） */
+  .view-seg{ display:inline-flex; border:1px solid var(--line); border-radius:999px; overflow:hidden; flex:0 0 auto; }
+  .view-seg button{
+    border:0; background:#fff; color:var(--muted); font-size:12px; font-weight:600;
+    padding:6px 12px; cursor:pointer; white-space:nowrap;
+  }
+  .view-seg button.on{ background:var(--accent-deep); color:#fff; }
+  .view-seg button + button{ border-left:1px solid var(--line); }
+  .view-seg button.on + button{ border-left-color:var(--accent-deep); }
+
+  /* 初盤分配頁 */
+  .ca-bar{
+    position:sticky; top:0; z-index:5; padding:10px 14px; border-radius:10px; margin-bottom:12px;
+    font-size:13px; font-weight:700; border:1px solid;
+  }
+  .ca-bar.warn{ background:#fff5ef; border-color:#e9c4ae; color:var(--accent-deep); }
+  .ca-bar.ok{ background:#edf7ef; border-color:#bcdcc3; color:#2f6b3c; }
+  .ca-person-row{
+    display:flex; justify-content:space-between; align-items:center; gap:10px;
+    padding:12px 14px; border:1px solid var(--line); border-radius:10px; margin-bottom:8px;
+    background:#fff; cursor:pointer;
+  }
+  .ca-person-row .cnt{ font-size:12px; color:var(--muted); font-weight:600; flex:0 0 auto; }
+  .ca-style-head{
+    display:flex; justify-content:space-between; align-items:center; gap:8px;
+    padding:10px 12px; background:var(--panel-alt,#faf7f4); border:1px solid var(--line);
+    border-radius:8px; margin-top:10px; cursor:pointer; font-weight:700; font-size:14px;
+  }
+  .ca-style-head .mini{
+    font-size:11px; font-weight:600; padding:4px 8px; border-radius:6px;
+    border:1px solid var(--line); background:#fff; color:var(--accent-deep); cursor:pointer;
+    flex:0 0 auto;
+  }
+  .ca-color-row{
+    display:flex; align-items:center; gap:10px; padding:10px 12px;
+    border-bottom:1px solid var(--line); cursor:pointer;
+  }
+  .ca-color-row:last-child{ border-bottom:0; }
+  .ca-box{
+    width:22px; height:22px; border-radius:6px; border:2px solid var(--line);
+    display:flex; align-items:center; justify-content:center; font-size:13px;
+    color:#fff; flex:0 0 auto; background:#fff;
+  }
+  .ca-color-row.checked .ca-box{ background:var(--accent-deep); border-color:var(--accent-deep); }
+  .ca-color-row .who{ margin-left:auto; font-size:11px; font-weight:600; flex:0 0 auto; }
+  .ca-color-row .who.none{ color:var(--muted); }
+  .ca-color-row .who.me{ color:var(--accent-deep); }
+  .ca-color-row .who.them{ color:#a06a4a; }
+
   .chip-strip{
     display:flex; gap:8px; overflow-x:auto; padding:2px 2px 8px;
     -webkit-overflow-scrolling:touch;
@@ -1058,6 +1107,11 @@ var state = {
   keyinUsers: [],        // key in 人員名單（姓名陣列），從人員名單中挑選，判定 isKeyinUser() 用——
                           // 彙總明細頁認領/核對/標記複盤/備註/完成重登這幾個操作按鈕的權限名單，主管自動豁免
   assignments: {},       // key "style|color|size" -> 指派給的姓名，複盤分配用，跟「複盤人」(recounts[key].assignee) 是不同概念
+  countAssignments: {},  // key "款式|顏色" -> 負責人，初盤分配用。不含尺寸：一個顏色的所有尺寸一定同一個人數
+  countAssignView: null, // 分配介面目前選的人（null = 還在 Step 1 選人）
+  caPicked: {},          // 分配介面上「還沒送出」的勾選；key "款式|顏色" -> true/false
+  caOpen: {},            // 分配介面展開了哪些型號
+  showAllStyles: false,  // 盤點端「只看我的／全部」的切換；預設只看自己的
   brandOwners: {},       // 品牌名稱 -> [負責人1, 負責人2]（固定兩格，沒設定是空字串），第二輪複盤導向指派用
   assignSelectedName: "", // 指派頁目前選定要指派的對象（暫存，離開頁面不特別清除，方便連續指派給同一人）
   assignChecked: {},     // 指派頁目前勾選要指派的格子 key -> true（暫存，進頁面時會重設）
@@ -2554,11 +2608,14 @@ var BRAND_ORDER = ["SR","CP","AG短袖","AG冬衣","KY","PL","TH","CAP"];
 // 沒有設定品牌的款式 → 各自獨立顯示一格在首頁
 // 設定相同品牌的款式 → 自動聚集到該品牌底下
 // 回傳格式：[{brand: "CP"或null, styles: [款式名稱陣列]}, ...]
-function computeBrandGroups(){
+// forHome=true 時只放「目前視角看得到的款式」（初盤分配的篩選）。
+// 其他地方（彙總明細、複盤、匯出）一律看全部，不受分配影響。
+function computeBrandGroups(forHome){
   if(!state.structure) return [];
+  var src = forHome ? visibleStyles() : state.structure;
   var brandMap = {};  // brand -> [style names]
   var standalone = []; // 沒品牌的，獨立顯示
-  state.structure.forEach(function(st){
+  src.forEach(function(st){
     var b = (st.brand || "").trim();
     if(b){
       if(!brandMap[b]) brandMap[b] = [];
@@ -3045,6 +3102,7 @@ async function init(){
       if(Array.isArray(all.managers)){ state.managers = all.managers.map(String); }
       if(Array.isArray(all.keyinUsers)){ state.keyinUsers = all.keyinUsers.map(String); }
       if(all.assignments){ state.assignments = normalizeAssignments(all.assignments); }
+      if(all.countAssignments){ state.countAssignments = all.countAssignments || {}; }
       if(all.brandOwners){ state.brandOwners = normalizeBrandOwners(all.brandOwners); }
       if(all.hiddenColors){ state.hiddenColors = normalizeHiddenColors(all.hiddenColors); }
       if(all.hiddenSizes){ state.hiddenSizes = normalizeHiddenSizes(all.hiddenSizes); }
@@ -3231,6 +3289,8 @@ async function syncFromBackend(){
       });
       state.assignments = incomingAssigns;
     }
+    // 初盤分配：主管在別台改了分配，這邊要跟著更新（整份換掉就好，沒有樂觀更新要保護）
+    if(all.countAssignments){ state.countAssignments = all.countAssignments || {}; }
     if(all.brandOwners){ state.brandOwners = normalizeBrandOwners(all.brandOwners); }
 
     // 比對：看「後端資料」有沒有真的變動，決定要不要跳出「有新資料」提示。
@@ -3395,6 +3455,43 @@ function doneSizeSlots(structure, counts){
   });
   return n;
 }
+// ---------- 初盤分配：誰負責盤哪些顏色 ----------
+// 單位是「款式|顏色」，一個顏色的所有尺寸一定同一個人數。
+
+function countAssigneeOf(style, colorName){
+  return String(state.countAssignments[style + "|" + colorName] || "");
+}
+
+// 這台手機有沒有被分配到任何東西。沒有的話一律看全部——
+// 新人、臨時支援的人不會因為主管還沒分配就看到一片空白、卡在那邊不知道要做什麼。
+function hasAnyCountAssignment(){
+  var me = getRecountUserName();
+  if(!me) return false;
+  var keys = Object.keys(state.countAssignments);
+  for(var i=0;i<keys.length;i++){
+    if(state.countAssignments[keys[i]] === me) return true;
+  }
+  return false;
+}
+
+// 現在畫面要不要只顯示自己的。預設只看自己的，但使用者可以切「全部」去幫別人。
+function onlyMineNow(){
+  return !state.showAllStyles && hasAnyCountAssignment();
+}
+
+// 這個款式底下，目前視角看得到的顏色
+function visibleColorsOf(st){
+  if(!onlyMineNow()) return st.colors;
+  var me = getRecountUserName();
+  return st.colors.filter(function(c){ return countAssigneeOf(st.style, c.name) === me; });
+}
+
+// 目前視角看得到的款式（至少有一個看得到的顏色）
+function visibleStyles(){
+  if(!onlyMineNow()) return state.structure;
+  return state.structure.filter(function(st){ return visibleColorsOf(st).length > 0; });
+}
+
 function colorDone(style, color, counts){
   return color.sizes.every(function(sz){ return slotComplete(counts[keyFor(style.style, color.name, sz)]); });
 }
@@ -3407,9 +3504,11 @@ function homeProgressBand(pct){
   if(pct >= 30) return 'mid';
   return 'low';
 }
-function styleProgress(style, counts){
+// onlyColors 傳進來時只算那幾色——盤點端「只看我的」時，進度要是「你的進度」，
+// 不能把別人負責的顏色也算進分母，不然自己的明明盤完了進度卻停在一半。
+function styleProgress(style, counts, onlyColors){
   var total=0, done=0;
-  style.colors.forEach(function(c){
+  (onlyColors || style.colors).forEach(function(c){
     c.sizes.forEach(function(sz){
       total++;
       if(slotComplete(counts[keyFor(style.style, c.name, sz)])) done++;
@@ -3552,6 +3651,11 @@ function render(){
   else if(state.view === "summary") app.innerHTML = renderSummary();
   else if(state.view === "recount") app.innerHTML = renderRecount();
   else if(state.view === "pickIdentity") app.innerHTML = renderPickIdentity();
+  else if(state.view === "countAssign"){
+    // 初盤分配是主管／key in 專用；身分在背景同步被改掉時這裡再擋一次
+    if(canOperateSummary()) app.innerHTML = renderCountAssign();
+    else { state.view = "home"; app.innerHTML = renderHome(); }
+  }
   else if(state.view === "assign"){
     // 指派頁是主管專用：就算不是靠按鈕（例如主管身分在背景同步後被移除）進到這個 view，這裡也再擋一次
     if(isManager()) app.innerHTML = renderAssign();
@@ -3861,8 +3965,13 @@ function groupProgress(group, counts){
 
 function renderHome(){
   var structure = state.structure;
-  var total = totalSizeSlots(structure);
-  var done = doneSizeSlots(structure, state.counts);
+  // 「只看我的」時，進度與清單都只算分配給自己的顏色
+  var mineOnly = onlyMineNow();
+  var total = 0, done = 0;
+  visibleStyles().forEach(function(st){
+    var p = styleProgress(st, state.counts, mineOnly ? visibleColorsOf(st) : null);
+    total += p.total; done += p.done;
+  });
   var pct = total ? Math.round(done/total*100) : 0;
   var progressBand = homeProgressBand(pct);
 
@@ -3881,21 +3990,30 @@ function renderHome(){
         ? '<button class="btn secondary" data-action="goto-recount" style="margin-top:10px;">📋 複盤紀錄（查閱／修正）</button>'
         : '');
 
-  var brandGroups = computeBrandGroups();
+  var brandGroups = computeBrandGroups(true);
   var rows = brandGroups.map(function(g){
     if(g.brand === null){
       // 獨立顯示：直接點進去盤點，不用先選品牌
       var styleName = g.styles[0];
       var idx = findStyleIdx(styleName);
       if(idx === -1) return ""; // 該款式尚未建立在結構裡，先不顯示
-      var p = styleProgress(structure[idx], state.counts);
+      var myCols = mineOnly ? visibleColorsOf(structure[idx]) : structure[idx].colors;
+      var p = styleProgress(structure[idx], state.counts, mineOnly ? myCols : null);
       var pct2 = p.total ? Math.round(p.done/p.total*100) : 0;
       return '<div class="list-row" data-action="open-style" data-style-idx="'+idx+'">'+
         '<div class="left">'+escapeHtml(styleName)+
-        '<div class="meta">'+structure[idx].colors.length+' 色 · '+styleSizeMetaHtml(structure[idx])+' · 已完成 '+p.done+'/'+p.total+'（'+pct2+'%）'+(isStyleLocked(structure[idx].style)?'<span class="lock-tag">🔒 已鎖定</span>':'')+'</div>'+
+        '<div class="meta">'+myCols.length+' 色 · '+styleSizeMetaHtml(structure[idx])+' · 已完成 '+p.done+'/'+p.total+'（'+pct2+'%）'+(isStyleLocked(structure[idx].style)?'<span class="lock-tag">🔒 已鎖定</span>':'')+'</div>'+
         '</div><div class="chev">›</div></div>';
     } else {
-      var gp = groupProgress(g, state.counts);
+      // 品牌列的進度同樣只算看得到的顏色
+      var gp = {total:0, done:0};
+      g.styles.forEach(function(sn){
+        var si = findStyleIdx(sn);
+        if(si === -1) return;
+        var sp = styleProgress(structure[si], state.counts,
+          mineOnly ? visibleColorsOf(structure[si]) : null);
+        gp.total += sp.total; gp.done += sp.done;
+      });
       var pct3 = gp.total ? Math.round(gp.done/gp.total*100) : 0;
       var existCount = g.styles.filter(function(s){ return findStyleIdx(s) !== -1; }).length;
       return '<div class="list-row" data-action="open-brand" data-brand-name="'+escapeHtml(g.brand)+'">'+
@@ -3913,7 +4031,7 @@ function renderHome(){
     '</div>'+
     '<div class="home-progress-wrap">'+
       '<div class="home-progress-top">'+
-        '<span class="home-progress-sub">整體盤點進度 · '+done+' / '+total+' 格</span>'+
+        '<span class="home-progress-sub">'+(mineOnly?'你的盤點進度':'整體盤點進度')+' · '+done+' / '+total+' 格</span>'+
         '<span class="home-progress-pct">'+pct+'%</span>'+
       '</div>'+
       '<div class="home-progress-bar'+(progressBand==='complete'?' home-progress-bar-complete':'')+'"><div class="home-progress-fill home-progress-fill-'+progressBand+'" style="width:'+pct+'%"></div></div>'+
@@ -3926,19 +4044,40 @@ function renderHome(){
   '<main>'+
     '<button class="btn secondary" data-action="goto-summary">查看彙總 / 匯出貼回 Sheet</button>'+
     recountEntryHtml+
+    // 初盤分配入口：主管／key in 才看得到
+    (canOperateSummary()
+      ? '<button class="btn secondary" data-action="goto-count-assign" style="margin-top:10px;">🧑‍🤝‍🧑 初盤分配'+
+        (countAssignUnassigned().length > 0
+          ? '（<span style="color:var(--accent-deep);">還有 '+countAssignUnassigned().length+' 色沒分配</span>）'
+          : '')+'</button>'
+      : '')+
     '<div id="identity-bar-wrap">'+buildIdentityBarHtml()+'</div>'+
     '<div id="push-row-wrap">'+buildPushRowHtml()+'</div>'+
     '<div class="panel">'+
-      '<h2>選擇品牌</h2>'+
-      '<p class="sub">點品牌進入選型號，再逐色逐尺寸填寫，資料即時同步，多人可同時進行不同款式或顏色。</p>'+
-      (rows || emptyStateHtml('還沒有設定款式', '請管理人員到「管理用設定」加入款式、顏色與尺寸'))+
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">'+
+        '<h2 style="margin:0;">'+(mineOnly?'分配給你的':'選擇品牌')+'</h2>'+
+        // 有被分配到東西的人才需要這個切換；沒被分配的人本來就看得到全部
+        (hasAnyCountAssignment()
+          ? '<span class="view-seg">'+
+              '<button data-action="view-mine" class="'+(state.showAllStyles?'':'on')+'">只看我的</button>'+
+              '<button data-action="view-all" class="'+(state.showAllStyles?'on':'')+'">全部</button>'+
+            '</span>'
+          : '')+
+      '</div>'+
+      '<p class="sub">'+(mineOnly
+        ? '只顯示分配給你的顏色，進去之後顏色列也只有你的那幾色。自己的盤完了可以切「全部」去幫別人。'
+        : '點品牌進入選型號，再逐色逐尺寸填寫，資料即時同步，多人可同時進行不同款式或顏色。')+'</p>'+
+      (rows || emptyStateHtml(
+        mineOnly ? '還沒有分配給你的項目' : '還沒有設定款式',
+        mineOnly ? '可以切到「全部」看所有款式，或請主管分配' : '請管理人員到「管理用設定」加入款式、顏色與尺寸'))+
     '</div>'+
   '</main>'+
   '<div class="footer-note">填寫的數字會即時存到雲端，所有人共用同一份資料</div>';
 }
 
 function renderBrandModels(){
-  var brandGroups = computeBrandGroups();
+  var bmMineOnly = onlyMineNow();
+  var brandGroups = computeBrandGroups(true);
   var g = brandGroups.find(function(grp){ return grp.brand === state.curBrandName; });
   if(!g){
     // 該品牌已不存在（可能被重命名或刪除），回首頁
@@ -3950,15 +4089,23 @@ function renderBrandModels(){
   var rows = g.styles.map(function(styleName){
     var idx = findStyleIdx(styleName);
     if(idx === -1) return "";
-    var p = styleProgress(structure[idx], state.counts);
+    var bmCols = bmMineOnly ? visibleColorsOf(structure[idx]) : structure[idx].colors;
+    if(bmCols.length === 0) return "";
+    var p = styleProgress(structure[idx], state.counts, bmMineOnly ? bmCols : null);
     var pct2 = p.total ? Math.round(p.done/p.total*100) : 0;
     return '<div class="list-row" data-action="open-style" data-style-idx="'+idx+'">'+
       '<div class="left">'+escapeHtml(styleName)+
-      '<div class="meta">'+structure[idx].colors.length+' 色 · '+styleSizeMetaHtml(structure[idx])+' · 已完成 '+p.done+'/'+p.total+'（'+pct2+'%）'+(isStyleLocked(structure[idx].style)?'<span class="lock-tag">🔒 已鎖定</span>':'')+'</div>'+
+      '<div class="meta">'+bmCols.length+' 色 · '+styleSizeMetaHtml(structure[idx])+' · 已完成 '+p.done+'/'+p.total+'（'+pct2+'%）'+(isStyleLocked(structure[idx].style)?'<span class="lock-tag">🔒 已鎖定</span>':'')+'</div>'+
       '</div><div class="chev">›</div></div>';
   }).join("");
 
-  var gp = groupProgress(g, state.counts);
+  var gp = {total:0, done:0};
+  g.styles.forEach(function(sn){
+    var si = findStyleIdx(sn);
+    if(si === -1) return;
+    var sp = styleProgress(structure[si], state.counts, bmMineOnly ? visibleColorsOf(structure[si]) : null);
+    gp.total += sp.total; gp.done += sp.done;
+  });
   var pct = gp.total ? Math.round(gp.done/gp.total*100) : 0;
 
   return ''+
@@ -4541,7 +4688,15 @@ function renderCounting(){
   var size = col.sizes[state.curSizeIdx];
   var key = keyFor(st.style, col.name, size);
   var existing = state.counts[key] || {shelf:"", stock:""};
-  var p = styleProgress(st, state.counts);
+  // 「只看我的」時，顏色列只列自己的顏色、進度也只算自己的。
+  // 注意 data-color-idx 仍然是對 st.colors 的真實索引，只是不該看的那幾顆不畫出來——
+  // 改成「對過濾後陣列的索引」會讓所有既有的跳色邏輯錯位。
+  var ctMineOnly = onlyMineNow();
+  var ctVisCols = ctMineOnly ? visibleColorsOf(st) : st.colors;
+  var ctVisSet = {};
+  ctVisCols.forEach(function(c){ ctVisSet[c.name] = true; });
+
+  var p = styleProgress(st, state.counts, ctMineOnly ? ctVisCols : null);
   var pct = p.total ? Math.round(p.done/p.total*100) : 0;
 
   var chips = col.sizes.map(function(sz, i){
@@ -4555,6 +4710,8 @@ function renderCounting(){
   }).join("");
 
   var colorChips = st.colors.map(function(c, i){
+    // 不是自己的顏色就不畫（目前停在的那一色例外，不然畫面上會沒有 active 的顆粒）
+    if(!ctVisSet[c.name] && i !== state.curColorIdx) return "";
     var cls = "chip";
     if(i === state.curColorIdx) cls += " active";
     else if(colorDone(st, c, state.counts)) cls += " done";
@@ -4648,6 +4805,234 @@ function isLastSlot(){
 }
 
 // ---------- SUMMARY ----------
+// 送出目前勾選的分配。
+// 一次送兩批：要給這個人的、以及「他原本有但這次取消勾選」的（取消指派）。
+// 樂觀更新先改本地，畫面立刻反映；失敗就整份回復，不會留下「畫面說分好了、其實沒存」的狀態。
+async function saveCountAssign(person, btnEl){
+  if(!person) return;
+  var picked = state.caPicked || {};
+  var toAssign = [], toClear = [];
+  (state.structure || []).forEach(function(st){
+    st.colors.forEach(function(c){
+      var key = st.style + '|' + c.name;
+      var cur = countAssigneeOf(st.style, c.name);
+      var checked = picked.hasOwnProperty(key) ? picked[key] : (cur === person);
+      if(checked && cur !== person) toAssign.push({style:st.style, color:c.name});
+      // 取消勾選只會動「原本就是這個人的」——別人的顏色本來就不該被這個畫面清掉
+      else if(!checked && cur === person) toClear.push({style:st.style, color:c.name});
+    });
+  });
+
+  if(toAssign.length === 0 && toClear.length === 0){
+    showToast('沒有變更');
+    state.caPicked = {};
+    render();
+    return;
+  }
+
+  var before = Object.assign({}, state.countAssignments);
+  toAssign.forEach(function(it){ state.countAssignments[it.style+'|'+it.color] = person; });
+  toClear.forEach(function(it){ delete state.countAssignments[it.style+'|'+it.color]; });
+  state.caPicked = {};
+  if(btnEl){ btnEl.disabled = true; btnEl.textContent = '儲存中…'; }
+  render();
+
+  try{
+    if(toAssign.length > 0) await apiPost({ action:'setCountAssign', items:toAssign, assignee:person });
+    if(toClear.length > 0)  await apiPost({ action:'setCountAssign', items:toClear,  assignee:'' });
+    showToast('已指派給 ' + person + '（+' + toAssign.length + ' 色' +
+      (toClear.length > 0 ? '，取消 ' + toClear.length + ' 色' : '') + '）');
+    render();
+  }catch(err){
+    state.countAssignments = before;
+    render();
+    alert('分配沒有存成功，畫面已經回復成原本的樣子。\n\n' + (err && err.message ? err.message : err));
+  }
+}
+
+// 清掉一批分配（孤兒或全部）。傳進來的是 "款式|顏色" 的 key 陣列。
+async function clearCountAssignItems(keys){
+  if(!keys || keys.length === 0) return;
+  var items = keys.map(function(k){
+    var i = k.indexOf('|');
+    return { style: k.slice(0, i), color: k.slice(i + 1) };
+  });
+  var before = Object.assign({}, state.countAssignments);
+  keys.forEach(function(k){ delete state.countAssignments[k]; });
+  render();
+  try{
+    await apiPost({ action:'setCountAssign', items:items, assignee:'' });
+    showToast('已清掉 ' + keys.length + ' 筆分配');
+  }catch(err){
+    state.countAssignments = before;
+    render();
+    alert('沒有清成功，畫面已經回復。\n\n' + (err && err.message ? err.message : err));
+  }
+}
+
+// ---------- 初盤分配頁 ----------
+// 介面照「複盤分配」那一套：Step 1 選人 → Step 2 展開型號勾顏色 → 底下常駐指派按鈕。
+// 單位是「款式＋顏色」，不含尺寸。
+
+// 所有需要分配的顏色（照結構，含隱藏顏色的處理與盤點端一致）
+function allAssignableColors(){
+  var out = [];
+  (state.structure || []).forEach(function(st){
+    st.colors.forEach(function(c){ out.push({style:st.style, color:c.name}); });
+  });
+  return out;
+}
+
+// 還沒有負責人的顏色。這是主管的檢查點——歸零才算分完。
+function countAssignUnassigned(){
+  return allAssignableColors().filter(function(it){
+    return !countAssigneeOf(it.style, it.color);
+  });
+}
+
+// 每個人目前被分到幾色
+function countAssignTally(){
+  var tally = {};
+  Object.keys(state.countAssignments).forEach(function(k){
+    var who = state.countAssignments[k];
+    if(!who) return;
+    tally[who] = (tally[who] || 0) + 1;
+  });
+  return tally;
+}
+
+// 分配表裡指到「已經不存在的顏色」（款式刪掉、顏色改名沒帶到）。
+// 不會自動清掉——主管看得到才知道要處理，靜悄悄刪掉反而讓人以為分配好好的。
+function orphanCountAssignments(){
+  var exists = {};
+  allAssignableColors().forEach(function(it){ exists[it.style+"|"+it.color] = true; });
+  return Object.keys(state.countAssignments).filter(function(k){ return !exists[k]; });
+}
+
+function countAssignBarHtml(){
+  var un = countAssignUnassigned();
+  var orphans = orphanCountAssignments();
+  var extra = orphans.length > 0
+    ? '<div style="font-weight:600; font-size:12px; margin-top:6px;">另外有 '+orphans.length+' 筆分配指到已經不存在的顏色（款式刪掉或顏色改名），不影響盤點，可以在下面清掉。</div>'
+    : '';
+  if(un.length > 0){
+    return '<div class="ca-bar warn">還有 '+un.length+' 色沒分配'+extra+'</div>';
+  }
+  return '<div class="ca-bar ok">✓ '+allAssignableColors().length+' 色全部分配完成，可以開盤了'+extra+'</div>';
+}
+
+function renderCountAssign(){
+  var who = state.countAssignView;
+  var header =
+    '<div class="topbar"><div class="topbar-row">'+
+      '<button class="icon-btn" data-action="'+(who?'ca-back-to-people':'goto-home')+'">‹ 返回</button>'+
+      '<div class="brand">初盤分配</div>'+
+      '<span style="width:60px"></span>'+
+    '</div></div>';
+
+  if(!who) return header + '<main>' + countAssignBarHtml() + renderCountAssignPeople() + '</main>';
+  return header + '<main>' + countAssignBarHtml() + renderCountAssignColors(who) + '</main>';
+}
+
+// Step 1：選人
+function renderCountAssignPeople(){
+  var tally = countAssignTally();
+  var people = (state.people || []).slice();
+  var rows = people.length === 0
+    ? emptyStateHtml('還沒有人員名單', '先到「管理用設定 → 人員名單管理」加入人員')
+    : people.map(function(nm){
+        var n = tally[nm] || 0;
+        return '<div class="ca-person-row" data-action="ca-pick-person" data-person="'+escapeHtml(nm)+'">'+
+          '<div><b>'+escapeHtml(nm)+'</b></div>'+
+          '<div class="cnt">'+(n > 0 ? n+' 色' : '尚未分配')+'</div>'+
+          '<div class="chev">›</div>'+
+        '</div>';
+      }).join("");
+
+  // 名單上沒有、但分配表裡有的名字（人員改名／離職）
+  var known = {};
+  people.forEach(function(nm){ known[nm] = true; });
+  var strays = Object.keys(tally).filter(function(nm){ return !known[nm]; });
+  var strayHtml = strays.length === 0 ? '' :
+    '<div class="panel"><h2>不在名單上的名字</h2>'+
+    '<p class="sub">這些名字有分配到顏色，但不在人員名單裡（可能改名或離職）。他們的手機不會認得這個名字，等於那些顏色沒人盤。</p>'+
+    strays.map(function(nm){
+      return '<div class="ca-person-row" data-action="ca-pick-person" data-person="'+escapeHtml(nm)+'">'+
+        '<div><b>'+escapeHtml(nm)+'</b></div><div class="cnt">'+tally[nm]+' 色</div><div class="chev">›</div></div>';
+    }).join("")+'</div>';
+
+  return '<div class="panel">'+
+      '<h2>Step 1／2：選擇人員</h2>'+
+      '<p class="sub">先選人，再勾這個人要盤的顏色。一個顏色只會屬於一個人，勾給新的人就會從原本那個人身上拿走。</p>'+
+      rows+
+    '</div>'+ strayHtml +
+    '<div class="panel">'+
+      '<h2>整理</h2>'+
+      '<p class="sub">分配會一直留著，下次盤點打開就是這一份，只要處理新增／刪掉的那幾色。要整個重分才按清空。</p>'+
+      (orphanCountAssignments().length > 0
+        ? '<button class="btn secondary" data-action="ca-clear-orphans">清掉指到不存在顏色的 '+orphanCountAssignments().length+' 筆</button>'
+        : '')+
+      '<button class="btn secondary" data-action="ca-clear-all" style="margin-top:8px; border-color:#e0b8a8; color:var(--accent-deep);">清空全部分配</button>'+
+    '</div>';
+}
+
+// Step 2：勾顏色
+function renderCountAssignColors(who){
+  var picked = state.caPicked || {};
+  var groups = (state.structure || []).map(function(st){
+    var open = !!(state.caOpen && state.caOpen[st.style]);
+    var mine = 0, free = 0;
+    st.colors.forEach(function(c){
+      var a = countAssigneeOf(st.style, c.name);
+      if(a === who) mine++;
+      else if(!a) free++;
+    });
+    var head = '<div class="ca-style-head" data-action="ca-toggle-style" data-style="'+escapeHtml(st.style)+'">'+
+      '<span>'+(open?'▾ ':'▸ ')+escapeHtml(st.style)+
+        ' <span style="font-weight:600; font-size:11px; color:var(--muted);">'+st.colors.length+' 色'+
+        (mine>0?' · 你的 '+mine:'')+(free>0?' · 未分配 '+free:'')+'</span></span>'+
+      '<span class="mini" data-action="ca-whole-style" data-style="'+escapeHtml(st.style)+'">整款給 '+escapeHtml(who)+'</span>'+
+    '</div>';
+    if(!open) return head;
+
+    var rows = st.colors.map(function(c){
+      var key = st.style+'|'+c.name;
+      var cur = countAssigneeOf(st.style, c.name);
+      var checked = picked.hasOwnProperty(key) ? picked[key] : (cur === who);
+      var whoHtml = cur === ''
+        ? '<span class="who none">未分配</span>'
+        : (cur === who ? '<span class="who me">你的</span>'
+                       : '<span class="who them">'+escapeHtml(cur)+'</span>');
+      return '<div class="ca-color-row'+(checked?' checked':'')+'" data-action="ca-toggle-color" '+
+          'data-style="'+escapeHtml(st.style)+'" data-color="'+escapeHtml(c.name)+'">'+
+        '<span class="ca-box">'+(checked?'✓':'')+'</span>'+
+        '<span>'+escapeHtml(c.name)+'</span>'+
+        whoHtml+
+      '</div>';
+    }).join("");
+    return head + '<div style="border:1px solid var(--line); border-top:0; border-radius:0 0 8px 8px;">'+rows+'</div>';
+  }).join("");
+
+  // 勾了幾色（以目前畫面上的勾選狀態為準）
+  var n = 0;
+  (state.structure || []).forEach(function(st){
+    st.colors.forEach(function(c){
+      var key = st.style+'|'+c.name;
+      var checked = picked.hasOwnProperty(key) ? picked[key] : (countAssigneeOf(st.style, c.name) === who);
+      if(checked) n++;
+    });
+  });
+
+  return '<div class="panel">'+
+      '<h2>Step 2／2：'+escapeHtml(who)+' 要盤的顏色</h2>'+
+      '<p class="sub">點型號展開，勾選顏色。整款都給他就按「整款給 '+escapeHtml(who)+'」。一個顏色的所有尺寸會一起跟著走。</p>'+
+      groups+
+    '</div>'+
+    '<div class="assign-footer">'+
+      '<button class="btn" data-action="ca-save" data-person="'+escapeHtml(who)+'">指派（'+escapeHtml(who)+' 已勾 '+n+' 色）</button>'+
+    '</div>';
+}
+
 function renderSummary(){
   var structure = state.structure;
   var tsvLines = ["款式\t顏色\t尺寸\t架上\t庫存\t加總"];
@@ -6378,6 +6763,94 @@ function bindEvents(){
         showPushHowto();
       }
 
+      // ---------- 初盤分配 ----------
+      else if(action === 'view-mine'){
+        state.showAllStyles = false;
+        // 正在盤點頁時，如果停在別人的顏色上，切回「只看我的」要順便移到自己的第一色
+        if(state.view === 'counting') landOnFirstMineColor();
+        render();
+      }
+      else if(action === 'view-all'){ state.showAllStyles = true; render(); }
+
+      else if(action === 'goto-count-assign'){
+        if(!canOperateSummary()) return;
+        state.view = "countAssign";
+        state.countAssignView = null;
+        state.caPicked = {}; state.caOpen = {};
+        render();
+      }
+
+      else if(action === 'ca-back-to-people'){
+        // 退回選人那一步。還沒送出的勾選就丟掉——留著會讓人以為已經存了。
+        if(state.countAssignView && Object.keys(state.caPicked || {}).length > 0){
+          if(!confirm('你勾的還沒按「指派」，離開會不見。確定要離開嗎？')) return;
+        }
+        state.countAssignView = null; state.caPicked = {};
+        render();
+      }
+
+      else if(action === 'ca-pick-person'){
+        state.countAssignView = el.getAttribute('data-person') || "";
+        state.caPicked = {}; state.caOpen = {};
+        render();
+      }
+
+      else if(action === 'ca-toggle-style'){
+        var caStyle = el.getAttribute('data-style');
+        if(!state.caOpen) state.caOpen = {};
+        state.caOpen[caStyle] = !state.caOpen[caStyle];
+        render();
+      }
+
+      else if(action === 'ca-toggle-color'){
+        var tcStyle = el.getAttribute('data-style');
+        var tcColor = el.getAttribute('data-color');
+        var tcKey = tcStyle + '|' + tcColor;
+        var tcWho = state.countAssignView;
+        if(!state.caPicked) state.caPicked = {};
+        var wasChecked = state.caPicked.hasOwnProperty(tcKey)
+          ? state.caPicked[tcKey]
+          : (countAssigneeOf(tcStyle, tcColor) === tcWho);
+        state.caPicked[tcKey] = !wasChecked;
+        render();
+      }
+
+      else if(action === 'ca-whole-style'){
+        // 整款給這個人：把這個型號底下所有顏色都勾起來（還是要按「指派」才會送出）
+        var wsStyle = el.getAttribute('data-style');
+        var wsIdx = findStyleIdx(wsStyle);
+        if(wsIdx === -1) return;
+        if(!state.caPicked) state.caPicked = {};
+        state.structure[wsIdx].colors.forEach(function(c){
+          state.caPicked[wsStyle + '|' + c.name] = true;
+        });
+        if(!state.caOpen) state.caOpen = {};
+        state.caOpen[wsStyle] = true;
+        render();
+      }
+
+      else if(action === 'ca-save'){
+        if(!canOperateSummary()) return;
+        var savePerson = el.getAttribute('data-person') || "";
+        saveCountAssign(savePerson, el);
+      }
+
+      else if(action === 'ca-clear-orphans'){
+        if(!canOperateSummary()) return;
+        var orph = orphanCountAssignments();
+        if(orph.length === 0) return;
+        if(!confirm('要清掉 ' + orph.length + ' 筆指到不存在顏色的分配嗎？\n\n這些顏色已經不在結構裡，清掉不會影響任何盤點數字。')) return;
+        clearCountAssignItems(orph);
+      }
+
+      else if(action === 'ca-clear-all'){
+        if(!canOperateSummary()) return;
+        var allKeysCa = Object.keys(state.countAssignments || {});
+        if(allKeysCa.length === 0){ showToast('目前沒有任何分配'); return; }
+        if(!confirm('要清空全部 ' + allKeysCa.length + ' 筆分配嗎？\n\n清空後所有人都會看到全部款式，要重新分配一次。\n盤點數字不會受影響。')) return;
+        clearCountAssignItems(allKeysCa);
+      }
+
       else if(action === 'goto-recount'){
         state.view = "recount"; state.recountFilter = ""; state.recountBrandFilter = ""; state.recountStyleFilter = "";
         // 主管在「沒有待處理」時點進來，想看的一定是已完結的紀錄（首頁那顆按鈕就是寫「複盤紀錄」），
@@ -6730,6 +7203,9 @@ function bindEvents(){
         state.curSizeIdx = 0;
         state.view = "counting";
         ensureRecountUserName();
+        // 「只看我的」時，第一色可能不是自己的——直接落在自己的第一色上，
+        // 不然一進來顏色列只有一顆亮著、還是別人的顏色，會以為跑錯地方
+        landOnFirstMineColor();
         render();
       }
 
@@ -6754,9 +7230,13 @@ function bindEvents(){
         if(persistCurrentInputs()){
           var jst = state.structure[state.curStyleIdx];
           var flat = [];
+          var jMineOnly = onlyMineNow();
           jst.colors.forEach(function(c, ci){
+            // 「只看我的」時不要把別人的格子算進「未填」——否則會跳到看不到的顏色上
+            if(jMineOnly && !ctColorIsMine(jst.style, c.name)) return;
             c.sizes.forEach(function(sz, si){ flat.push({ci:ci, si:si, key:keyFor(jst.style, c.name, sz)}); });
           });
+          if(flat.length === 0){ showToast("這個款式沒有分配給你的顏色"); return; }
           var here = 0;
           for(var fi = 0; fi < flat.length; fi++){
             if(flat[fi].ci === state.curColorIdx && flat[fi].si === state.curSizeIdx){ here = fi; break; }
@@ -7905,7 +8385,61 @@ function advanceSlot(dir){
     }
     state.curSizeIdx = state.structure[state.curStyleIdx].colors[state.curColorIdx].sizes.length - 1;
   }
+  skipNotMineSlots(dir);
   render();
+}
+
+// 「只看我的」時，往前／往後翻不該翻進別人的顏色。
+// 走到別人的顏色就照同方向繼續走，直到踩到自己的為止；整份都不是自己的就停在原地（有上限，不會無限迴圈）。
+function skipNotMineSlots(dir){
+  if(!onlyMineNow()) return;
+  var guard = 0;
+  var limit = 0;
+  (state.structure || []).forEach(function(st){ limit += st.colors.length; });
+  limit = Math.max(1, limit) + 1;
+  while(guard++ < limit){
+    var st = state.structure[state.curStyleIdx];
+    if(!st) return;
+    var col = st.colors[state.curColorIdx];
+    if(!col) return;
+    if(ctColorIsMine(st.style, col.name)) return;
+    // 整色跳過：往後就跳到下一色的第一個尺寸，往前就跳到上一色的最後一個尺寸
+    if(dir >= 0){
+      state.curColorIdx++;
+      state.curSizeIdx = 0;
+      if(state.curColorIdx >= st.colors.length){
+        state.curStyleIdx++; state.curColorIdx = 0;
+        if(state.curStyleIdx >= state.structure.length){ state.curStyleIdx = 0; }
+      }
+    } else {
+      state.curColorIdx--;
+      if(state.curColorIdx < 0){
+        state.curStyleIdx--;
+        if(state.curStyleIdx < 0){ state.curStyleIdx = state.structure.length - 1; }
+        state.curColorIdx = state.structure[state.curStyleIdx].colors.length - 1;
+      }
+      var pc = state.structure[state.curStyleIdx].colors[state.curColorIdx];
+      state.curSizeIdx = pc ? pc.sizes.length - 1 : 0;
+    }
+  }
+}
+
+// 把目前位置移到這個款式裡「自己的第一色」。沒有自己的顏色就不動。
+function landOnFirstMineColor(){
+  if(!onlyMineNow()) return;
+  var st = state.structure[state.curStyleIdx];
+  if(!st) return;
+  var cur = st.colors[state.curColorIdx];
+  if(cur && ctColorIsMine(st.style, cur.name)) return;
+  for(var i = 0; i < st.colors.length; i++){
+    if(ctColorIsMine(st.style, st.colors[i].name)){
+      state.curColorIdx = i; state.curSizeIdx = 0; return;
+    }
+  }
+}
+
+function ctColorIsMine(style, colorName){
+  return countAssigneeOf(style, colorName) === getRecountUserName();
 }
 
 init();
