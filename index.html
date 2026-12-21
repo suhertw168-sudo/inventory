@@ -3692,8 +3692,8 @@ function render(){
   else if(state.view === "recount") app.innerHTML = renderRecount();
   else if(state.view === "pickIdentity") app.innerHTML = renderPickIdentity();
   else if(state.view === "countAssign"){
-    // 初盤分配是主管／key in 專用；身分在背景同步被改掉時這裡再擋一次
-    if(canOperateSummary()) app.innerHTML = renderCountAssign();
+    // 初盤分配是主管專用（跟複盤分配一致）；身分在背景同步被改掉時這裡再擋一次
+    if(isManager()) app.innerHTML = renderCountAssign();
     else { state.view = "home"; app.innerHTML = renderHome(); }
   }
   else if(state.view === "assign"){
@@ -4084,8 +4084,8 @@ function renderHome(){
   '<main>'+
     '<button class="btn secondary" data-action="goto-summary">查看彙總 / 匯出貼回 Sheet</button>'+
     recountEntryHtml+
-    // 初盤分配入口：主管／key in 才看得到
-    (canOperateSummary()
+    // 初盤分配入口：只有主管看得到（跟複盤分配同一個權限層級）
+    (isManager()
       ? '<button class="btn secondary" data-action="goto-count-assign" style="margin-top:10px;">🧑‍🤝‍🧑 初盤分配'+
         (countAssignUnassigned().length > 0
           ? '（<span style="color:var(--accent-deep);">還有 '+countAssignUnassigned().length+' 色沒分配</span>）'
@@ -6901,7 +6901,7 @@ function bindEvents(){
       else if(action === 'view-all'){ state.showAllStyles = true; render(); }
 
       else if(action === 'goto-count-assign'){
-        if(!canOperateSummary()) return;
+        if(!isManager()) return;  // 初盤分配只有主管能做
         state.view = "countAssign";
         state.countAssignView = null;
         state.caPicked = {}; state.caOpen = {};
@@ -6958,13 +6958,13 @@ function bindEvents(){
       }
 
       else if(action === 'ca-save'){
-        if(!canOperateSummary()) return;
+        if(!isManager()) return;  // 初盤分配只有主管能做
         var savePerson = el.getAttribute('data-person') || "";
         saveCountAssign(savePerson, el);
       }
 
       else if(action === 'ca-clear-orphans'){
-        if(!canOperateSummary()) return;
+        if(!isManager()) return;  // 初盤分配只有主管能做
         var orph = orphanCountAssignments();
         if(orph.length === 0) return;
         if(!confirm('要清掉 ' + orph.length + ' 筆指到不存在顏色的分配嗎？\n\n這些顏色已經不在結構裡，清掉不會影響任何盤點數字。')) return;
@@ -6972,7 +6972,7 @@ function bindEvents(){
       }
 
       else if(action === 'ca-clear-all'){
-        if(!canOperateSummary()) return;
+        if(!isManager()) return;  // 初盤分配只有主管能做
         var allKeysCa = Object.keys(state.countAssignments || {});
         if(allKeysCa.length === 0){ showToast('目前沒有任何分配'); return; }
         if(!confirm('要清空全部 ' + allKeysCa.length + ' 筆分配嗎？\n\n清空後所有人都會看到全部款式，要重新分配一次。\n盤點數字不會受影響。')) return;
