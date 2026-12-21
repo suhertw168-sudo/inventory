@@ -285,13 +285,34 @@
      全站對這兩個狀態的顏色保持一致：已確認=綠色，已定案=深灰(封存感) */
   .assign-badge.confirmed{ background:#e8f5ec; color:#2f7a3e; }
   .assign-badge.locked-final{ background:#e5e8eb; color:#434b56; }
+  /* 指派按鈕固定在畫面最底下。
+     以前用 position:sticky，在電腦上看起來是對的，但它是容器的最後一個子元素——
+     sticky 只能在容器內往上頂，而它本來就已經在容器底部，等於沒有作用；
+     iOS Safari 在 flex 容器裡又另有自己的 sticky 問題，所以現場會看到按鈕跟著捲走。
+     改成 fixed，對齊 #app 的 520px 版面寬度置中，到哪都穩。
+     配合 body.has-fixed-footer 把內容墊高，最後一列不會被按鈕蓋住。 */
   .assign-footer{
-    position:sticky; bottom:0;
+    position:fixed; left:0; right:0; bottom:0; z-index:20;
+    max-width:520px; margin:0 auto;
     padding:12px 18px;
+    padding-bottom:calc(12px + env(safe-area-inset-bottom)); /* iPhone 底部手勢條 */
     background:var(--paper);
     border-top:1px solid var(--line);
+    box-shadow:0 -2px 12px rgba(0,0,0,.06);
   }
   .assign-footer .btn{ width:100%; }
+  /* 有固定按鈕的頁面，內容底部要留出按鈕的高度，不然最後一列捲不出來 */
+  #app.has-fixed-footer{ padding-bottom:104px; }
+
+  /* 「已存檔」提示行（盤點頁，按鈕下方） */
+  .saved-line{
+    margin-top:8px; padding:8px 12px; border-radius:8px;
+    font-size:13px; font-weight:600; text-align:center;
+  }
+  .saved-line.pending{ background:#faf6f1; color:var(--muted); border:1px solid var(--line); }
+  .saved-line.ok{ background:#edf7ef; color:#2f6b3c; border:1px solid #bcdcc3; }
+  /* 尺寸標籤：還在背景送出中 */
+  .chip.saving{ opacity:.55; }
   .btn{
     display:block; width:100%;
     background:var(--accent);
@@ -1129,6 +1150,10 @@ var state = {
   exprShelf: "",        // 目前格位「架上」的算式字串（標籤編輯器的資料來源）
   exprStock: "",        // 目前格位「庫存」的算式字串
   pendingSaveKeys: {},  // key -> true，還在背景存檔中（包含自動重試階段）
+  // 剛剛存出去的那一格，給盤點頁底下那行「已存檔」提示用。
+  // 存檔是樂觀更新，畫面上的數字一按下一項就變了，使用者沒辦法分辨「畫面有」跟「真的存進去了」——
+  // 現場反映的「不確定有沒有存到」就是這個。這行會停在那裡直到下一次換格。
+  lastSaved: null,      // {key, style, color, size, shelf, stock, status:'pending'|'ok'}
   failedSaveKeys: {},   // key -> 存檔失敗的原始資料，重試多次仍失敗、已還原畫面數字，等待手動重試
   validationErrors: {}  // key -> {style,color,size,message}，算式格式錯誤、被擋下沒有存檔
 };
@@ -1274,6 +1299,9 @@ function saveCountOptimistic(style, color, size, shelfRaw, stockRaw, changed){
   state.counts[key].countedAt = prevAt || "";
   clearFailedSave(key); // 這格若之前標記過失敗，現在重新嘗試，先清掉舊的失敗提示
   state.pendingSaveKeys[key] = true;
+  var savedVal = buildCountVal(shelfRaw, stockRaw, editor);
+  state.lastSaved = { key:key, style:style, color:color, size:size,
+    shelf:savedVal.shelf, stock:savedVal.stock, status:'pending' };
   // 存過之後基準值就是這次送出的內容，下次離開這格才不會把同樣的東西再送一遍
   if(state.slotBaseline && state.slotBaseline.key === key){
     state.slotBaseline.shelf = shelfRaw;
@@ -1288,6 +1316,10 @@ async function attemptSaveCount(payload, attemptIdx){
   try{
     await apiPost({ action:"saveCount", style:payload.style, color:payload.color, size:payload.size, shelf:val.shelf, stock:val.stock, editor:payload.editor, changed:payload.changed || "both" });
     delete state.pendingSaveKeys[key];
+    if(state.lastSaved && state.lastSaved.key === key) state.lastSaved.status = 'ok';
+    // 只換那一行跟那顆尺寸標籤，不整頁重畫——重畫會把使用者正在打字的輸入框洗掉
+    refreshLastSavedLine();
+    refreshSizeChipSaving();
   }catch(e){
     console.error("save count failed (attempt "+(attemptIdx+1)+")", e);
     // 被認領鎖定擋下來：重試幾次也不會成功，直接告訴使用者，不要讓他等十幾秒
@@ -1309,6 +1341,10 @@ async function attemptSaveCount(payload, attemptIdx){
 // 自動重試多次仍失敗：把畫面數字還原成存檔前的值，並跳出不會自動消失的提示（不能默默吞掉）
 function handleSaveFailure(payload, err){
   var key = keyFor(payload.style, payload.color, payload.size);
+  // 這格存檔失敗，底下那行「已存檔」就不能再留著——紅色的失敗面板接手
+  if(state.lastSaved && state.lastSaved.key === key) state.lastSaved = null;
+  refreshLastSavedLine();
+  refreshSizeChipSaving();
   if(payload.prevSnapshot){ state.counts[key] = payload.prevSnapshot; }
   else { delete state.counts[key]; }
   state.failedSaveKeys[key] = payload;
@@ -1899,7 +1935,7 @@ document.addEventListener('pointerdown', function(ev){
   if(!t || !t.closest){ pointerDownOnNav = false; return; }
   pointerDownOnNav = !!t.closest(
     '[data-action="next-slot"],[data-action="prev-slot"],[data-action="jump-size"],' +
-    '[data-action="jump-color"],[data-action="jump-empty"]');
+    '[data-action="jump-color"],[data-action="jump-empty"],[data-action="save-and-exit"]');
 }, true);
 document.addEventListener('pointerup', function(){
   // 按鈕的 click 在 pointerup 之後才跑，所以要等它跑完再放掉旗標
@@ -3640,6 +3676,10 @@ function render(){
     var _app = document.getElementById('app');
     if(_app) _app.classList.toggle('view-summary', state.view === 'summary');
     if(_app) _app.classList.toggle('dt', state.view === 'summary' && isDetailDesktop());
+    // 有固定在底部的指派按鈕時，內容要墊高（複盤分配 Step 2、初盤分配 Step 2）
+    if(_app) _app.classList.toggle('has-fixed-footer',
+      (state.view === 'assign' && state.assignStep === 'checklist') ||
+      (state.view === 'countAssign' && !!state.countAssignView));
     // 標題列要等這一頁畫好才量得準（render 這時候還沒換掉畫面，量到的會是上一頁的高度）
     requestAnimationFrame(syncTopbarHeight);
   }catch(e){}
@@ -4706,6 +4746,7 @@ function renderCounting(){
     else if(state.failedSaveKeys[k]) cls += " save-failed";
     else if(slotComplete(state.counts[k])) cls += " done";
     else cls += " empty";   // 虛線＝還沒填完，一眼看得出哪幾格要補
+    if(state.pendingSaveKeys[k]) cls += " saving";  // 半透明＝還在背景送出
     return '<button class="'+cls+'" data-action="jump-size" data-size-idx="'+i+'">'+escapeHtml(sz)+'</button>';
   }).join("");
 
@@ -4736,8 +4777,9 @@ function renderCounting(){
   }
   var total = (existing.total !== undefined ? existing.total : (parseExpr(shelfVal) + parseExpr(stockVal)));
 
-  var isFirst = state.curStyleIdx === 0 && state.curColorIdx === 0 && state.curSizeIdx === 0;
-  var isLast = isLastSlot();
+  // 首尾只看「這個款式」，不是整份結構——走到底不會再跳進別的款式去
+  var isFirst = isFirstSlotOfStyle();
+  var isLast = isLastSlotOfStyle();
   var parentGroup = findBrandGroupForStyle(st.style);
   var backAction = (parentGroup && parentGroup.brand !== null) ? 'back-to-brand' : 'goto-home';
   var backLabel = (parentGroup && parentGroup.brand !== null) ? ('‹ '+escapeHtml(parentGroup.brand)) : '‹ 品牌';
@@ -4789,11 +4831,97 @@ function renderCounting(){
       '<div class="sum-row"><span class="sum-label">加總（架上＋庫存）</span><span class="sum-val" id="sum-val">'+total+'</span></div>'+
       '<div class="nav-row">'+
         '<button class="btn secondary" data-action="prev-slot" '+(isFirst?'disabled':'')+'>‹ 上一項</button>'+
-        '<button class="btn" data-action="next-slot">'+(isLast?'完成 ✓':'下一項 ›')+'</button>'+
+        // 最後一格的「下一項」沒有地方可去，換成存檔並離開——
+        // 不然打完最後一個數字會沒有按鈕可按，只能靠失焦存檔，而手機上失焦不一定會觸發。
+        (isLast
+          ? '<button class="btn" data-action="save-and-exit">✓ 存檔並回型號清單</button>'
+          : '<button class="btn" data-action="next-slot">下一項 ›</button>')+
       '</div>'+
+      lastSavedLineHtml()+
     '</div>'+
     '<div class="chip-strip" style="margin-top:-6px;">'+chips+'</div>'+
   '</main>';
+}
+
+// 這個款式裡「看得到的第一色／最後一色」的索引（對 st.colors 的真實索引）。
+// 開了「只看我的」就只算自己的顏色——別人的顏色對這個人來說等於不存在，
+// 首尾要落在他自己的第一色和最後一色上。
+function visibleColorBounds(st){
+  var idxs = [];
+  st.colors.forEach(function(c, i){
+    if(!onlyMineNow() || ctColorIsMine(st.style, c.name)) idxs.push(i);
+  });
+  if(idxs.length === 0) idxs = st.colors.map(function(_, i){ return i; });
+  return { first: idxs[0], last: idxs[idxs.length - 1], list: idxs };
+}
+
+// 是不是停在這個款式的第一格（第一個顏色的最小尺寸）
+function isFirstSlotOfStyle(){
+  var st = state.structure[state.curStyleIdx];
+  if(!st) return true;
+  var b = visibleColorBounds(st);
+  return state.curColorIdx === b.first && state.curSizeIdx === 0;
+}
+
+// 是不是停在這個款式的最後一格（最後一個顏色的最大尺寸）
+function isLastSlotOfStyle(){
+  var st = state.structure[state.curStyleIdx];
+  if(!st) return true;
+  var b = visibleColorBounds(st);
+  var col = st.colors[b.last];
+  return state.curColorIdx === b.last && col && state.curSizeIdx === col.sizes.length - 1;
+}
+
+// ---------- 「已存檔」提示行 ----------
+// 盤點是樂觀更新：按下一項畫面立刻換格，但數字還在背景往伺服器送。
+// 這行把那一瞬間攤開來給使用者看——⏳ 是還在送，✓ 是伺服器收到了。
+// 停在畫面上直到下一次換格，不像 toast 一閃就沒。
+
+function lastSavedLineHtml(){
+  var ls = state.lastSaved;
+  if(!ls) return '<div id="last-saved-line"></div>';
+  return '<div id="last-saved-line">' + lastSavedInnerHtml(ls) + '</div>';
+}
+
+function lastSavedInnerHtml(ls){
+  var nums = '架上 ' + (ls.shelf === "" || ls.shelf === null || ls.shelf === undefined ? '—' : ls.shelf) +
+             '・庫存 ' + (ls.stock === "" || ls.stock === null || ls.stock === undefined ? '—' : ls.stock);
+  var where = escapeHtml(ls.color) + '-' + escapeHtml(ls.size);
+  if(ls.status === 'ok'){
+    return '<div class="saved-line ok">✓ ' + where + ' 已存檔（' + nums + '）</div>';
+  }
+  return '<div class="saved-line pending">⏳ ' + where + ' 存檔中…（' + nums + '）</div>';
+}
+
+// 只重畫那一行。整頁 render() 會把正在打字的輸入框洗掉，存檔是背景非同步回來的，
+// 不能因為它而打斷使用者打字。
+function clearLastSavedLine(){
+  state.lastSaved = null;
+  refreshLastSavedLine();
+}
+
+function refreshLastSavedLine(){
+  var el = document.getElementById('last-saved-line');
+  if(!el) return;
+  el.innerHTML = state.lastSaved ? lastSavedInnerHtml(state.lastSaved) : '';
+}
+
+// 尺寸標籤：還在送的那一格加上 saving 樣式（半透明＋小點），存好就拿掉。
+// 同樣只改 class，不重畫。
+function refreshSizeChipSaving(){
+  if(state.view !== 'counting') return;
+  var st = state.structure[state.curStyleIdx];
+  if(!st) return;
+  var col = st.colors[state.curColorIdx];
+  if(!col) return;
+  var chips = document.querySelectorAll('[data-action="jump-size"]');
+  Array.prototype.forEach.call(chips, function(chip){
+    var i = Number(chip.getAttribute('data-size-idx'));
+    var sz = col.sizes[i];
+    if(sz === undefined) return;
+    var k = keyFor(st.style, col.name, sz);
+    chip.classList.toggle('saving', !!state.pendingSaveKeys[k]);
+  });
 }
 
 function isLastSlot(){
@@ -7202,6 +7330,7 @@ function bindEvents(){
         state.curColorIdx = 0;
         state.curSizeIdx = 0;
         state.view = "counting";
+        state.lastSaved = null;   // 新進一個款式，不要留著上一個款式的存檔訊息
         ensureRecountUserName();
         // 「只看我的」時，第一色可能不是自己的——直接落在自己的第一色上，
         // 不然一進來顏色列只有一顆亮著、還是別人的顏色，會以為跑錯地方
@@ -7302,6 +7431,19 @@ function bindEvents(){
 
       else if(action === 'next-slot'){
         if(persistCurrentInputs()){ advanceSlot(1); }
+      }
+      else if(action === 'save-and-exit'){
+        // 這個款式的最後一格：存起來，然後回型號清單（哪一層由這個款式有沒有品牌決定）
+        if(!persistCurrentInputs()) return;   // 算式有問題就留在原地，讓他修
+        var exSt = state.structure[state.curStyleIdx];
+        var exGroup = exSt ? findBrandGroupForStyle(exSt.style) : null;
+        if(exGroup && exGroup.brand !== null){
+          state.curBrandName = exGroup.brand;
+          state.view = "brandModels";
+        } else {
+          state.view = "home";
+        }
+        render();
       }
       else if(action === 'prev-slot'){
         if(persistCurrentInputs()){ advanceSlot(-1); }
@@ -8332,7 +8474,7 @@ function persistCurrentInputs(){
   var existing = state.counts[key];
   // 兩格都空、而且之前也沒存過東西 → 略過（避免送出毫無意義的空白記錄）
   // 但若之前有存過東西、現在被清空 → 必須送出，把後端的舊值蓋掉
-  if(shelfRaw === "" && stockRaw === "" && !existing) return true;
+  if(shelfRaw === "" && stockRaw === "" && !existing){ clearLastSavedLine(); return true; }
 
   // 跟「進到這格時的基準值」比，判斷這次到底動了哪一欄。
   // 沒有基準值(理論上不會發生)就保守一點，整格寫入，行為跟以前一樣。
@@ -8340,13 +8482,14 @@ function persistCurrentInputs(){
   var shelfChanged = !base || shelfRaw !== base.shelf;
   var stockChanged = !base || stockRaw !== base.stock;
   // 兩欄都沒動就不要送：以前只是路過一格也會整格重寫一次，等於拿自己螢幕上的舊值去蓋別人剛存的
-  if(!shelfChanged && !stockChanged) return true;
+  if(!shelfChanged && !stockChanged){ clearLastSavedLine(); return true; }
   var changed = (shelfChanged && stockChanged) ? "both" : (shelfChanged ? "shelf" : "stock");
   // 認領鎖定：使用者可能在認領生效前就打好了數字，同步進來才知道被鎖。
   // 這種情況一律擋掉(跟使用者確認過的做法)，但一定要讓他看到自己打了什麼，不能默默吞掉。
   if(isStyleLocked(st.style)){
     state.failedSaveKeys[key] = { style:st.style, color:col.name, size:size,
       shelfRaw:shelfRaw, stockRaw:stockRaw, editor:getRecountUserName(), changed:changed, lockedError:true };
+    clearLastSavedLine();
     renderSaveErrorPanel();
     return true;
   }
@@ -8359,33 +8502,33 @@ function advanceSlot(dir){
   var col = st.colors[state.curColorIdx];
   state.curSizeIdx += dir;
 
+  // 翻格子只在「目前這個款式」裡面走，走到頭就停住，不會跳進別的款式。
+  // 現場是照貨架分工的，翻過頭跑到隔壁款式等於跑到別人的貨架上，很容易把數字打錯地方。
+  var bounds = visibleColorBounds(st);
   if(state.curSizeIdx >= col.sizes.length){
-    state.curColorIdx++;
+    // 往後：換下一個「看得到的」顏色
+    var nextPos = bounds.list.indexOf(state.curColorIdx) + 1;
+    if(nextPos >= bounds.list.length){
+      // 已經是這個款式最後一色的最後一格——停在原地（按鈕這時本來就換成「存檔並回型號清單」了）
+      state.curSizeIdx = col.sizes.length - 1;
+      render();
+      return;
+    }
+    state.curColorIdx = bounds.list[nextPos];
     state.curSizeIdx = 0;
-    if(state.curColorIdx >= st.colors.length){
-      state.curStyleIdx++;
-      state.curColorIdx = 0;
-      if(state.curStyleIdx >= state.structure.length){
-        // finished everything
-        state.curStyleIdx = state.structure.length - 1;
-        state.curColorIdx = state.structure[state.curStyleIdx].colors.length - 1;
-        state.curSizeIdx = state.structure[state.curStyleIdx].colors[state.curColorIdx].sizes.length - 1;
-        showToast("這個款式已經盤完了 🎉");
-        state.view = "home";
-        render();
-        return;
-      }
-    }
   } else if(state.curSizeIdx < 0){
-    state.curColorIdx--;
-    if(state.curColorIdx < 0){
-      state.curStyleIdx--;
-      if(state.curStyleIdx < 0){ state.curStyleIdx = 0; state.curColorIdx = 0; state.curSizeIdx = 0; render(); return; }
-      state.curColorIdx = state.structure[state.curStyleIdx].colors.length - 1;
+    // 往前：換上一個「看得到的」顏色
+    var prevPos = bounds.list.indexOf(state.curColorIdx) - 1;
+    if(prevPos < 0){
+      state.curColorIdx = bounds.first;
+      state.curSizeIdx = 0;
+      render();
+      return;
     }
-    state.curSizeIdx = state.structure[state.curStyleIdx].colors[state.curColorIdx].sizes.length - 1;
+    state.curColorIdx = bounds.list[prevPos];
+    var pcol = st.colors[state.curColorIdx];
+    state.curSizeIdx = pcol ? pcol.sizes.length - 1 : 0;
   }
-  skipNotMineSlots(dir);
   render();
 }
 
