@@ -454,14 +454,36 @@
     background:#fff; flex:0 0 auto;
   }
   .expr-newinput:focus{ outline:none; border-color:var(--accent); border-style:solid; }
-  .expr-addbtns{ display:flex; gap:5px; margin-left:2px; flex:0 0 auto; }
+  /* 還不能打字的狀態：要先按「＋ 加」或「× 乘」才解鎖。
+     灰底實線＋破折號提示，跟「可以打字」一眼分得出來。
+     placeholder 以前是 "0"，空框看起來就像已經填了 0，很多人因此以為庫存填好了其實沒存，
+     所以改成不可能被看成數值的「—」。 */
+  .expr-newinput:disabled{
+    background:#f2efe9; border-style:solid; border-color:#e3ddd2; color:#c3bcb0; cursor:not-allowed;
+  }
+  .expr-addbtns{ display:flex; gap:6px; margin-top:7px; }
   .expr-addbtn{
-    width:30px; height:34px; border-radius:7px; font-size:16px; font-weight:800;
-    line-height:1; cursor:pointer; flex:0 0 auto;
-    display:flex; align-items:center; justify-content:center; padding:0;
+    flex:1; height:34px; border-radius:7px; font-size:13px; font-weight:800;
+    line-height:1; cursor:pointer; font-family:inherit;
+    display:flex; align-items:center; justify-content:center; padding:0 4px; white-space:nowrap;
   }
   .expr-addbtn.add-plus{ background:#fff; border:1.5px solid #e0b8a8; color:var(--accent-deep); }
   .expr-addbtn.add-times{ background:#eef4fa; border:1.5px solid #b9cce0; color:#2f5d8a; }
+  /* 「填 0」：庫存真的是 0 的時候一按就好，不用再想辦法打一個 0 進去 */
+  .expr-addbtn.add-zero{ background:#f4f2ee; border:1.5px solid var(--line); color:var(--muted); }
+  .expr-subtotal{ margin-top:6px; font-size:11.5px; color:var(--muted); font-weight:700; text-align:right; }
+  .expr-subtotal b{ color:var(--ink); }
+  /* 一邊填了、另一邊還空著的提醒。這格不會被算成完成，所以要當場講 */
+  .half-warn{
+    margin-top:10px; background:#fff6f1; border:1px solid #e8c4ae; border-radius:9px;
+    padding:8px 11px; font-size:12.5px; color:var(--accent-deep); font-weight:700; line-height:1.55;
+  }
+  .jump-empty{
+    display:inline-flex; align-items:center; gap:4px; border:1px solid #e0b8a8; background:#fff6f1;
+    color:var(--accent-deep); border-radius:999px; padding:4px 10px; font-size:12px; font-weight:800;
+    cursor:pointer; font-family:inherit; white-space:nowrap;
+  }
+  .chip.empty{ border-style:dashed; color:#b9b1a4; }
   .expr-addbtn:active{ filter:brightness(0.94); }
   /* 點標籤後跳出的編輯彈窗 */
   .chip-editor{
@@ -1814,6 +1836,22 @@ document.addEventListener('click', function(ev){
   });
   if(!wasPinned) tr.classList.add('row-pinned');
 }, true);
+
+// 手指是不是正按在「會換格的控制項」上（上一項／下一項／顏色標籤／尺寸標籤）。
+// 給上面那個 blur 安全網判斷用，避免它在這一瞬間改寫 DOM 把按鈕從手指底下挪走。
+var pointerDownOnNav = false;
+document.addEventListener('pointerdown', function(ev){
+  var t = ev.target;
+  if(!t || !t.closest){ pointerDownOnNav = false; return; }
+  pointerDownOnNav = !!t.closest(
+    '[data-action="next-slot"],[data-action="prev-slot"],[data-action="jump-size"],' +
+    '[data-action="jump-color"],[data-action="jump-empty"]');
+}, true);
+document.addEventListener('pointerup', function(){
+  // 按鈕的 click 在 pointerup 之後才跑，所以要等它跑完再放掉旗標
+  setTimeout(function(){ pointerDownOnNav = false; }, 0);
+}, true);
+document.addEventListener('pointercancel', function(){ pointerDownOnNav = false; }, true);
 
 // ---------- 管理用設定：拖曳調整顏色順序 ----------
 // 掛在 document 上（不是掛在方框上），這樣每次 render() 重畫方框，事件都還在。
@@ -3388,7 +3426,7 @@ var SETUP_GROUPS = [
   { key:"g-style",  title:"款式管理",   panels:["目前的款式","編輯款式內容","新增單一款式","重新命名款式","批次匯入"] },
   { key:"g-brand",  title:"品牌設定",   panels:["設定款式所屬品牌","調整品牌顯示順序","品牌負責人"] },
   { key:"g-people", title:"人員與權限", panels:["人員名單管理","主管設定","Key in 人員","推播通知"] },
-  { key:"g-data",   title:"資料維護",   panels:["整理原始資料","清除全部資料"], danger:true }
+  { key:"g-data",   title:"資料維護",   panels:["檢查只填一邊的格子","整理原始資料","清除全部資料"], danger:true }
 ];
 function setupPanelMeta(name){
   if(name === "目前的款式") return state.structure.length + " 款";
@@ -4349,6 +4387,15 @@ function renderSetup(){
       '<button class="btn secondary" data-action="compact-raw">整理原始資料</button>'+
     '</div>'+
     '<div class="panel">'+
+      '<h2>檢查只填一邊的格子</h2>'+
+      '<p class="sub">找出<b>架上有數字、庫存空白</b>（或反過來）的格位。這種格子不算完成，'+
+        '匯出 ERP 時那一欄會是空的。<br>'+
+        '以前空的輸入框會顯示灰色的「0」，很多人以為填好了就走，其實那一欄沒存到——這支就是用來'+
+        '把那些漏掉的找出來補。<b>完全唯讀，不會改任何東西。</b></p>'+
+      '<button class="btn secondary" data-action="check-half-filled">開始檢查</button>'+
+      '<div id="half-filled-result"></div>'+
+    '</div>'+
+    '<div class="panel">'+
       '<h2>清除全部資料</h2>'+
       '<p class="sub">下面三顆各自獨立，只會清掉自己那一種資料，不會互相影響。請小心使用，動作都無法復原。</p>'+
       '<p class="sub" style="margin-top:14px;">會清空所有人已輸入的盤點數字（款式結構不受影響）。</p>'+
@@ -4418,16 +4465,55 @@ function tokensToStr(tokens){
 }
 
 // 產生「標籤式算式編輯器」的 HTML。field 為 "shelf" 或 "stock"
-function renderExprEditor(field){
+// 這一格現在能不能打字。
+// 規則：算式是空的（第一個數字，不用先按運算）或結尾是運算符（剛按完＋或×，在等數字）才能打。
+// 結尾是數字時鎖住，逼使用者先按「＋ 加」或「× 乘」——這樣那兩顆按鈕在按下去的當下
+// 就講清楚自己在幹嘛，不會再有人把「×」看成刪除。
+function exprCanType(field){
+  var tokens = tokenizeExpr(getExpr(field));
+  if(tokens.length === 0) return true;
+  return tokens[tokens.length - 1].t === 'op';
+}
+
+// 算式有兩個以上的數字時，把這一欄自己的小計寫出來，不用使用者心算
+function exprSubtotalHtml(field, label){
+  var tokens = tokenizeExpr(getExpr(field));
+  var nums = tokens.filter(function(t){ return t.t === 'num'; });
+  if(nums.length < 2) return '<div class="expr-subtotal" id="'+field+'-subtotal">&nbsp;</div>';
+  return '<div class="expr-subtotal" id="'+field+'-subtotal">'+label+'小計 <b>'+
+    parseExpr(getExpr(field))+'</b></div>';
+}
+
+// 一邊填了、另一邊還空著時的提醒。
+// 這是現場回報「庫存打 0 卻沒存到」的根因之一：空的輸入框以前顯示灰色的 "0"（placeholder），
+// 看起來就像已經填了 0，人就直接按下一項走了，結果那一欄根本沒送出去，整格也不算完成。
+// placeholder 已經改成「—」，這裡再補一層當場提醒。
+function halfFilledWarnHtml(){
+  var shelfEmpty = String(state.exprShelf || "").trim() === "";
+  var stockEmpty = String(state.exprStock || "").trim() === "";
+  if(shelfEmpty === stockEmpty) return "";   // 兩邊都空或都有，不用提醒
+  var missing = shelfEmpty ? "架上" : "庫存";
+  return '<div class="half-warn">⚠️ '+missing+'還沒填，這一格不算完成。'+
+         '真的是 0 的話，按'+missing+'那欄的「填 0」。</div>';
+}
+
+function renderExprEditor(field, label){
+  var canType = exprCanType(field);
+  var isEmpty = tokenizeExpr(getExpr(field)).length === 0;
   var html = '<div class="expr-chips" id="'+field+'-chips">';
   html += renderTokenChips(field); // 前面的數字/運算符標籤（這塊會被就地更新）
-  // 固定不動的新增區：輸入框 + 加號/乘號按鈕（DOM 不重建，鍵盤不收起）
-  html += '<input class="expr-newinput" id="'+field+'-newinput" type="text" inputmode="decimal" placeholder="0">';
-  html += '<div class="expr-addbtns">'+
-    '<button class="expr-addbtn add-plus" data-action="add-token" data-field="'+field+'" data-op="+" type="button">+</button>'+
-    '<button class="expr-addbtn add-times" data-action="add-token" data-field="'+field+'" data-op="×" type="button">×</button>'+
-  '</div>';
+  // 固定不動的新增區：輸入框（DOM 不重建，鍵盤不收起）
+  html += '<input class="expr-newinput" id="'+field+'-newinput" type="text" inputmode="decimal"'+
+          ' placeholder="—"'+(canType ? '' : ' disabled')+'>';
   html += '</div>';
+  html += '<div class="expr-addbtns">'+
+    '<button class="expr-addbtn add-plus" data-action="add-token" data-field="'+field+'" data-op="+" type="button">＋ 加</button>'+
+    '<button class="expr-addbtn add-times" data-action="add-token" data-field="'+field+'" data-op="×" type="button">× 乘</button>'+
+    // 「填 0」只在這一欄還是空的時候出現：它的用途就是「這格真的是 0」，
+    // 已經有數字之後再加 0 沒有意義，留著只會占空間又讓人困惑。
+    (isEmpty ? '<button class="expr-addbtn add-zero" data-action="add-zero" data-field="'+field+'" type="button">填 0</button>' : '')+
+  '</div>';
+  html += exprSubtotalHtml(field, label);
   html += '<div id="'+field+'-editor"></div>'; // 點標籤後的編輯彈窗會放這裡
   return html;
 }
@@ -4464,6 +4550,7 @@ function renderCounting(){
     if(i === state.curSizeIdx) cls += " active";
     else if(state.failedSaveKeys[k]) cls += " save-failed";
     else if(slotComplete(state.counts[k])) cls += " done";
+    else cls += " empty";   // 虛線＝還沒填完，一眼看得出哪幾格要補
     return '<button class="'+cls+'" data-action="jump-size" data-size-idx="'+i+'">'+escapeHtml(sz)+'</button>';
   }).join("");
 
@@ -4471,6 +4558,7 @@ function renderCounting(){
     var cls = "chip";
     if(i === state.curColorIdx) cls += " active";
     else if(colorDone(st, c, state.counts)) cls += " done";
+    else cls += " empty";
     return '<button class="'+cls+'" data-action="jump-color" data-color-idx="'+i+'">'+escapeHtml(c.name)+'</button>';
   }).join("");
 
@@ -4506,7 +4594,12 @@ function renderCounting(){
     '</div>'+
     '<div class="progress-wrap">'+
       '<div class="progress-bar"><div class="progress-fill" style="width:'+pct+'%"></div></div>'+
-      '<div class="progress-label"><span>'+escapeHtml(st.style)+' 進度 '+p.done+'/'+p.total+'</span><span>'+pct+'%</span></div>'+
+      '<div class="progress-label"><span>'+escapeHtml(st.style)+' 進度 '+p.done+'/'+p.total+'</span>'+
+        // 還有沒填完的就給一顆捷徑，不用一色一色翻過去找
+        ((p.total - p.done) > 0
+          ? '<button class="jump-empty" data-action="jump-empty">⤵ 跳到未填（'+(p.total-p.done)+'）</button>'
+          : '<span>'+pct+'%</span>')+
+      '</div>'+
     '</div>'+
   '</div>'+
   '<main>'+
@@ -4527,15 +4620,16 @@ function renderCounting(){
         (isStyleLocked(st.style)
           ? (lockedNumBoxHtml('架上', shelfVal) + lockedNumBoxHtml('庫存', stockVal))
           : ('<div class="num-box" id="shelf-box">'+
-              '<label>架上</label>'+
-              renderExprEditor('shelf')+
+              '<label>架上　<span style="font-weight:600;color:#a9a195;">算式</span></label>'+
+              renderExprEditor('shelf', '架上')+
             '</div>'+
             '<div class="num-box" id="stock-box">'+
-              '<label>庫存</label>'+
-              renderExprEditor('stock')+
+              '<label>庫存　<span style="font-weight:600;color:#a9a195;">算式</span></label>'+
+              renderExprEditor('stock', '庫存')+
             '</div>'))+
       '</div>'+
-      '<div class="sum-row"><span class="sum-label">加總</span><span class="sum-val" id="sum-val">'+total+'</span></div>'+
+      halfFilledWarnHtml()+
+      '<div class="sum-row"><span class="sum-label">加總（架上＋庫存）</span><span class="sum-val" id="sum-val">'+total+'</span></div>'+
       '<div class="nav-row">'+
         '<button class="btn secondary" data-action="prev-slot" '+(isFirst?'disabled':'')+'>‹ 上一項</button>'+
         '<button class="btn" data-action="next-slot">'+(isLast?'完成 ✓':'下一項 ›')+'</button>'+
@@ -4687,12 +4781,16 @@ function renderSummary(){
   }
 
   // 計算單一款式的總計（彙總用，不依賴上面那個函式）
+  // 當場用 架上＋庫存 算，不要讀存檔裡的 total 欄位。
+  // 以前讀 total，但下面每個品牌、款式的「合計」都是當場算 架上＋庫存 的，
+  // 兩套算法只要有一格的 total 沒寫到或過時，就會變成「整體加總 0、底下卻有三千多」，
+  // 使用者根本不知道該信哪個。全站統一成同一套。
   function calcStyleTotal(st){
     var t = 0;
     st.colors.forEach(function(col){
       col.sizes.forEach(function(sz){
         var c = state.counts[keyFor(st.style, col.name, sz)];
-        if(c) t += Number(c.total)||0;
+        if(c) t += (Number(c.shelf)||0) + (Number(c.stock)||0);
       });
     });
     return t;
@@ -5642,7 +5740,8 @@ function renderRecount(){
         '<div class="ri-arrow">=</div>'+
         '<div class="ri-num"><div class="ri-num-label">差異</div><div class="ri-num-val ri-diff-val">'+diffHtml+'</div></div>'+
       '</div>'+
-      '<div class="ri-confirm-section">'+confirmSectionHtml+'</div>'+
+      // 「完成回寫」移到輸入框與備註「下面」：操作順序是先填數字再按回寫，
+      // 版面卻讓人先看到按鈕再看到要填的格子，跟實際動作相反。
       '<div class="ri-fields">'+
         '<div class="ri-num"><div class="ri-num-label">架上（可加可乘）</div>'+
           '<input class="ri-input" type="text" inputmode="text" value="'+escapeHtml(shelfRaw)+'" placeholder="如 50+30" '+
@@ -5659,6 +5758,7 @@ function renderRecount(){
         '<input class="ri-note-input" type="text" value="'+escapeHtml(noteRaw)+'" placeholder="" '+
           'data-style="'+escapeHtml(style)+'" data-color="'+escapeHtml(color)+'" data-size="'+escapeHtml(size)+'" data-action="recount-note">'+
       '</div>'+
+      '<div class="ri-confirm-section">'+confirmSectionHtml+'</div>'+
     '</div>';
   }
 
@@ -6648,10 +6748,46 @@ function bindEvents(){
         }
       }
 
+      else if(action === 'jump-empty'){
+        // 跳到這個款式裡第一個還沒填完的格位（從目前位置往後找，找完一圈再從頭）。
+        // 以前只能看到「進度 25/28」卻找不到那 3 格，要一色一色翻。
+        if(persistCurrentInputs()){
+          var jst = state.structure[state.curStyleIdx];
+          var flat = [];
+          jst.colors.forEach(function(c, ci){
+            c.sizes.forEach(function(sz, si){ flat.push({ci:ci, si:si, key:keyFor(jst.style, c.name, sz)}); });
+          });
+          var here = 0;
+          for(var fi = 0; fi < flat.length; fi++){
+            if(flat[fi].ci === state.curColorIdx && flat[fi].si === state.curSizeIdx){ here = fi; break; }
+          }
+          var found = null;
+          for(var step = 1; step <= flat.length; step++){
+            var cand = flat[(here + step) % flat.length];
+            if(!slotComplete(state.counts[cand.key])){ found = cand; break; }
+          }
+          if(found){
+            state.curColorIdx = found.ci;
+            state.curSizeIdx = found.si;
+            render();
+          } else {
+            showToast("這個款式都填完了");
+          }
+        }
+      }
+
       else if(action === 'add-token'){
         var field = el.getAttribute('data-field');
         var op = el.getAttribute('data-op');
         addTokenToExpr(field, op);
+      }
+
+      else if(action === 'add-zero'){
+        // 「這一格真的是 0」。以前空框顯示灰色的 "0"，很多人以為填好了就走，
+        // 結果什麼都沒存；現在要填 0 就按這顆，一次就記成真正的 0。
+        var zf = el.getAttribute('data-field');
+        setExpr(zf, "0");
+        updateChipsInPlace(zf, false);
       }
 
       else if(action === 'edit-token'){
@@ -7154,6 +7290,46 @@ function bindEvents(){
         el.textContent = "重新命名顏色";
       }
 
+      else if(action === 'check-half-filled'){
+        // 唯讀：掃一遍目前的盤點資料，把「只填了一邊」的格位列出來。
+        // 這種格子不算完成、匯出 ERP 時那一欄是空的，但畫面上不特別顯眼，很容易整場盤完才發現。
+        var hfRows = [];
+        state.structure.forEach(function(st){
+          st.colors.forEach(function(col){
+            col.sizes.forEach(function(sz){
+              var c = state.counts[keyFor(st.style, col.name, sz)];
+              if(!c) return;                       // 完全沒盤過的不算在這裡
+              var hasShelf = c.shelf !== "" && c.shelf !== null && c.shelf !== undefined;
+              var hasStock = c.stock !== "" && c.stock !== null && c.stock !== undefined;
+              if(hasShelf === hasStock) return;    // 兩邊都有或兩邊都沒有
+              hfRows.push({ style:st.style, color:col.name, size:sz,
+                missing: hasShelf ? "庫存" : "架上",
+                have: hasShelf ? ("架上 "+c.shelf) : ("庫存 "+c.stock),
+                by: c.countedBy || "" });
+            });
+          });
+        });
+        var hfBox = document.getElementById('half-filled-result');
+        if(hfBox){
+          if(hfRows.length === 0){
+            hfBox.innerHTML = '<div class="half-warn" style="background:#eaf3ee;border-color:#a8cbb6;color:#2f6b4f;">'+
+              '✓ 沒有只填一邊的格子，全部都完整。</div>';
+          } else {
+            hfBox.innerHTML = '<div class="half-warn">共 <b>'+hfRows.length+'</b> 格只填了一邊，需要補：</div>'+
+              '<div style="max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:8px;">'+
+              hfRows.map(function(r){
+                return '<div style="display:flex;justify-content:space-between;gap:8px;padding:9px 11px;'+
+                  'border-bottom:1px solid var(--line);font-size:13px;">'+
+                  '<span><b>'+escapeHtml(r.style)+'</b> · '+escapeHtml(r.color)+' · '+escapeHtml(r.size)+
+                    '<br><span style="font-size:11.5px;color:var(--muted);">'+escapeHtml(r.have)+
+                    (r.by ? '（'+escapeHtml(r.by)+'）' : '')+'</span></span>'+
+                  '<span style="color:var(--accent-deep);font-weight:800;white-space:nowrap;">缺'+r.missing+'</span>'+
+                '</div>';
+              }).join('')+'</div>';
+          }
+        }
+      }
+
       else if(action === 'compact-raw'){
         el.disabled = true;
         el.textContent = "整理中…";
@@ -7311,6 +7487,12 @@ function bindEvents(){
     app.addEventListener('blur', function(ev){
       var t = ev.target;
       if(t && t.classList && t.classList.contains('expr-newinput')){
+        // 手指正按在「上一項／下一項」或顏色、尺寸標籤上時，這裡不要動。
+        // 原因：失焦會把數字收進算式、改寫算式那塊 DOM，卡片跟著變高、按鈕往下跑，
+        // 使用者按下去的位置就不再是按鈕了，整個 tap 被吃掉——這就是現場說的「按了沒反應、
+        // 要按兩次」。改成讓那些按鈕自己的處理去存檔（它們本來就會呼叫 persistCurrentInputs），
+        // 這裡放手，按鈕就不會在手指底下跑掉。
+        if(pointerDownOnNav) return;
         persistCurrentInputs();
       }
       // 複盤算式輸入框（架上／庫存）失焦時存檔並更新差異；格式錯誤就擋下不存，明確提示
@@ -7449,12 +7631,43 @@ function updateChipsInPlace(field, keepFocus){
   var inp = document.getElementById(field+'-newinput');
   if(inp){
     inp.value = "";
-    if(keepFocus){ inp.focus(); }
+    // 算式變了，「能不能打字」也要跟著變：結尾是數字就鎖住，等使用者按＋或×
+    inp.disabled = !exprCanType(field);
+    if(keepFocus && !inp.disabled){ inp.focus(); }
+  }
+  // 小計、「填 0」按鈕、「一邊沒填」提醒都要跟著算式更新
+  var label = (field === 'shelf') ? '架上' : '庫存';
+  var sub = document.getElementById(field+'-subtotal');
+  if(sub) sub.outerHTML = exprSubtotalHtml(field, label);
+  var zero = document.querySelector('.add-zero[data-field="'+field+'"]');
+  var isEmpty = tokenizeExpr(getExpr(field)).length === 0;
+  if(zero && !isEmpty) zero.remove();
+  if(!zero && isEmpty){
+    var btns = document.querySelector('#'+field+'-chips + .expr-addbtns');
+    if(btns) btns.insertAdjacentHTML('beforeend',
+      '<button class="expr-addbtn add-zero" data-action="add-zero" data-field="'+field+'" type="button">填 0</button>');
+  }
+  var card = document.querySelector('.count-card');
+  var warn = document.querySelector('.half-warn');
+  var warnHtml = halfFilledWarnHtml();
+  if(warn) warn.outerHTML = warnHtml;
+  else if(warnHtml && card){
+    var grid = card.querySelector('.input-grid');
+    if(grid) grid.insertAdjacentHTML('afterend', warnHtml);
   }
   // 點標籤的編輯彈窗若開著，關掉
   var editor = document.getElementById(field+'-editor');
   if(editor) editor.innerHTML = "";
   refreshSum();
+}
+
+// 把算式結尾那個「還在等數字」的運算符去掉。按了＋或×卻沒接著打數字就離開，等於沒按。
+function dropTrailingOp(field){
+  var tokens = tokenizeExpr(getExpr(field));
+  if(tokens.length > 0 && tokens[tokens.length - 1].t === 'op'){
+    tokens.pop();
+    setExpr(field, tokensToStr(tokens));
+  }
 }
 
 // 把最後輸入框裡的數字，先收進算式（如果有打東西的話）
@@ -7611,6 +7824,12 @@ function persistCurrentInputs(){
   // 傳 false = 不搶回焦點（這裡多半是使用者點了別的欄位觸發的，搶焦點會害他要點兩次）
   commitNewInput('shelf', false);
   commitNewInput('stock', false);
+  // 結尾的運算符（例如 "155+"）代表「按了＋，還在等下一個數字」，是正常的中途狀態，不是錯誤。
+  // 以前沒處理，使用者按完＋就跳到另一欄或按「下一項」時，會被 validateExpr 判成「算式沒打完整」，
+  // 於是整格存檔被擋下、而且不會換格——現場說的「按了沒反應、數字沒存到」就是這個。
+  // 離開這格時把那個沒用到的運算符丟掉就好。
+  dropTrailingOp('shelf');
+  dropTrailingOp('stock');
   var shelfRaw = state.exprShelf || "";
   var stockRaw = state.exprStock || "";
   var st = state.structure[state.curStyleIdx];
